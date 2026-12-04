@@ -11,6 +11,7 @@ import { addDictionaryRoutes } from './dictionaries.js';
 import { addQueueRoutes } from './queue-api.js';
 import { addHistoryRoutes } from './toro-ship-history.js';
 import { addAbcRoutes } from './abc-api.js';
+import { addSiteAccess } from './site-access.js';
 
 const maxFileSize = 25 * 1024 * 1024;
 const upload = multer({
@@ -32,9 +33,16 @@ function localOnly(req, res, next) {
   next();
 }
 
-export function createApp(db, { serveStatic = true, salesClock, queueClock, abcClock } = {}) {
+export function createApp(db, { serveStatic = true, salesClock, queueClock, abcClock, siteAccess } = {}) {
   const app = express();
   app.disable('x-powered-by');
+  if (siteAccess) {
+    app.get('/healthz', (req, res) => {
+      getSummary(db);
+      res.set('Cache-Control', 'no-store').status(204).end();
+    });
+    addSiteAccess(app, siteAccess);
+  }
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     next();

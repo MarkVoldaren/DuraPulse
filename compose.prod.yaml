@@ -5,12 +5,14 @@ services:
     restart: unless-stopped
     environment:
       RUNNING_ABC_SNAPSHOT_PASSWORD: ${RUNNING_ABC_SNAPSHOT_PASSWORD:?Set RUNNING_ABC_SNAPSHOT_PASSWORD in .env}
+      DURAPULSE_SITE_PASSWORD: ${DURAPULSE_SITE_PASSWORD:?Set DURAPULSE_SITE_PASSWORD in .env}
+      DURAPULSE_SESSION_KEY: ${DURAPULSE_SESSION_KEY:?Set DURAPULSE_SESSION_KEY in .env}
     volumes:
       - parts-data:/data
     networks:
       - apps_proxy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/database').then(response => { if (!response.ok) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(response => { if (response.status !== 204) process.exitCode = 1 }).catch(() => { process.exitCode = 1 })"]
       interval: 10s
       timeout: 5s
       retries: 3
