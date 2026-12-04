@@ -56,7 +56,9 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   });
   app.get('/api/database', (req, res) => res.json(getSummary(db)));
 
-  app.post('/api/import', localOnly, (req, res, next) => {
+  // Hosted uploads must pass both site sign-in and the same-origin check.
+  const uploadAccess = siteAccess ? sameOriginUpload : localOnly;
+  app.post('/api/import', uploadAccess, (req, res, next) => {
     if (!req.is('multipart/form-data')) {
       return res.status(400).json({ error: 'Upload the three files as multipart form data.' });
     }
@@ -76,8 +78,6 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   addForecastRoutes(app, db, isLocalRequest);
   addHistoryRoutes(app, db, localOnly);
   addToroSalesRoutes(app, db);
-  // Hosted requests have already passed the site session check above.
-  const uploadAccess = siteAccess ? sameOriginUpload : localOnly;
   addSalesOrdersRoutes(app, db, localOnly, salesClock, uploadAccess);
   addDictionaryRoutes(app, db, localOnly);
   addQueueRoutes(app, db, localOnly, queueClock, abcClock);

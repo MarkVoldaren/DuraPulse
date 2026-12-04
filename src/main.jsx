@@ -102,7 +102,28 @@ function App() {
   useEffect(() => { sessionStorage.setItem('durapulse.mainView', view); }, [view]);
   const [summary, setSummary] = useState(null), [loadError, setLoadError] = useState(''), [pending, setPending] = useState(false), [message, setMessage] = useState(''), [error, setError] = useState('');
   useEffect(() => { api('/api/database').then(setSummary).catch(e => setLoadError(e.message)); }, []);
-  async function submit(e) { e.preventDefault(); const form = e.currentTarget; const body = new FormData(form); setPending(true); setError(''); setMessage('Uploading and validating the three CSV files…'); try { setSummary(await api('/api/import', { method: 'POST', body })); setLoadError(''); form.reset(); setMessage('Database replaced successfully.'); } catch(e) { setMessage(''); setError(e.message); } finally { setPending(false); } }
+  async function submit(e) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const body = new FormData(form);
+    const signal = AbortSignal.timeout(5 * 60 * 1000);
+    setPending(true);
+    setError('');
+    setMessage('Uploading and validating the three CSV files…');
+    try {
+      setSummary(await api('/api/import', { method: 'POST', body, signal }));
+      setLoadError('');
+      form.reset();
+      setMessage('Database replaced successfully.');
+    } catch (error) {
+      setMessage('');
+      setError(signal.aborted
+        ? 'The upload timed out. Refresh and check the current database before retrying.'
+        : error.message);
+    } finally {
+      setPending(false);
+    }
+  }
   return <main><Navigation view={view} changeView={setView} summary={summary} />{view === 'sales' && <SalesWorkbench />}{view === 'production' && <ProductionQueue />}{view === 'forecast' && <ToroSalesDashboard />}{view === 'shipHistory' && <ToroShipHistory />}{view === 'abc' && <AbcDashboard />}{view === 'lockedAbc' && <AbcDashboard locked />}{view === 'dictionaries' && <DictionaryWorkbench />}<div hidden={view !== 'snapshots'}><h1>Snapshots &amp; imports</h1><section aria-labelledby="snapshot"><h2 id="snapshot">Current database</h2>{loadError && <p role="alert">Could not load the current database. {loadError}</p>}{!summary && !loadError && <p role="status">Loading database status…</p>}<Snapshot summary={summary} /></section><section aria-labelledby="replace"><h2 id="replace">Upload a new snapshot</h2><p id="upload-help">Select all three CSV exports. A successful upload replaces all current parts and BOM data. Each file can be up to 25 MiB.</p><form onSubmit={submit} aria-describedby="upload-help"><fieldset disabled={pending || (!summary && !loadError)}><legend className="sr-only">CSV exports</legend>{Object.entries(files).map(([field, label]) => <label key={field}>{label} CSV<input type="file" name={field} accept=".csv,text/csv" required /></label>)}<button>{pending ? 'Replacing database…' : 'Replace database'}</button></fieldset></form><div className="message" role="status">{message}</div>{error && <p className="error" role="alert">{error}</p>}</section><ImportPanel kind="forecast" /><ImportPanel kind="sales" /><ToroShipHistoryImports /><AbcInputs active={view === 'snapshots'} /><section aria-labelledby="exports"><h2 id="exports">Exports</h2><p>Download Toro demand for the next 16 weeks, grouped by Monday and separated by part and plant.</p><a href="/api/exports/toro-forecast-16-week" download>Download 16 week Toro Forecast</a></section></div></main>;
 }
 createRoot(document.getElementById('root')).render(<App />);
