@@ -12,7 +12,7 @@ import { partChoices } from './queue-parts.js';
 const handler=fn=>async(req,res,next)=>{try{await fn(req,res);}catch(e){if(e.status)res.status(e.status).json({error:e.message});else next(e);}};
 const upload=(field,limit=25)=>{const middleware=multer({storage:multer.memoryStorage(),limits:{files:1,fields:0,fileSize:limit*1024*1024}}).single(field);return(req,res,next)=>middleware(req,res,e=>{if(e)return res.status(e.code==='LIMIT_FILE_SIZE'?413:400).json({error:e.code==='LIMIT_FILE_SIZE'?`Maximum file size is ${limit} MiB.`:`Upload one ${field} file.`});if(!req.file)return res.status(400).json({error:`Select a ${field} file.`});next();});};
 function publicAnalysis(a){const {attributes,live,...data}=a;return data;}
-export function addAbcRoutes(app,db,localOnly,clock=()=>new Date()) {
+export function addAbcRoutes(app,db,localOnly,clock=()=>new Date(),planningUploadAccess=localOnly) {
   createAbcSchema(db);const previews=new Map();const today=()=>chicagoDate(clock());
   const get=(path,fn)=>app.get(path,handler(fn));
   const post=(path,...fn)=>app.post(path,localOnly,express.json({limit:'1mb'}),...fn.map(f=>handler(f)));
@@ -20,7 +20,7 @@ export function addAbcRoutes(app,db,localOnly,clock=()=>new Date()) {
   function consume(key,kind){const p=previews.get(key);if(!p||p.kind!==kind||p.expires<Date.now()||p.date!==today()||p.fingerprint!==abcFingerprint(db,today(),p.extra))abcFail('Preview expired or source data changed. Preview again.',409);return p;}
   function dataFor(req){const analysis=abcAnalysis(db,today());return {analysis,locked:lockedAnalysis(db,analysis,req.query.snapshotId)};}
   get('/api/toro-production-planning',(req,res)=>res.json(planningStatus(db)));
-  app.post('/api/toro-production-planning/import',localOnly,upload('planning'),handler((req,res)=>res.json(replacePlanning(db,parsePlanning(req.file),req.file.originalname))));
+  app.post('/api/toro-production-planning/import',planningUploadAccess,upload('planning'),handler((req,res)=>res.json(replacePlanning(db,parsePlanning(req.file),req.file.originalname))));
   get('/api/toro-production-planning/rows',(req,res)=>res.json({rows:db.prepare('SELECT data FROM abc_planning ORDER BY row_id').all().map(r=>JSON.parse(r.data))}));
   get('/api/abc-analysis',(req,res)=>{const {analysis,locked}=dataFor(req);const classes=new Map(locked.rows.map(r=>[abcKey(r.partNumber),r.abcClass]));res.json({...publicAnalysis(analysis),rows:analysis.rows.map(r=>({...r,lockedClass:classes.get(abcKey(r.partNumber))??null})),snapshots:snapshotList(db),activeSnapshot:locked.snapshot,enabled:db.prepare("SELECT value FROM abc_settings WHERE key='migrationVerified'").get()?.value!=='false'});});
   get('/api/locked-abc',(req,res)=>{const {analysis,locked}=dataFor(req);res.json({...publicAnalysis(analysis),...locked,snapshots:snapshotList(db),enabled:db.prepare("SELECT value FROM abc_settings WHERE key='migrationVerified'").get()?.value!=='false',migrationReport:JSON.parse(db.prepare("SELECT value FROM abc_settings WHERE key='migrationReport'").get()?.value??'null')});});

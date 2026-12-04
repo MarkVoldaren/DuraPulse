@@ -33,9 +33,9 @@ function localOnly(req, res, next) {
   next();
 }
 
-function hostedSalesImport(req, res, next) {
+function sameOriginUpload(req, res, next) {
   if (req.get('origin') !== `https://${req.get('host')}`) {
-    return res.status(403).json({ error: 'Upload the sales orders CSV from the DuraPulse page.' });
+    return res.status(403).json({ error: 'Upload the CSV from the DuraPulse page.' });
   }
   next();
 }
@@ -77,10 +77,11 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   addHistoryRoutes(app, db, localOnly);
   addToroSalesRoutes(app, db);
   // Hosted requests have already passed the site session check above.
-  addSalesOrdersRoutes(app, db, localOnly, salesClock, siteAccess ? hostedSalesImport : localOnly);
+  const uploadAccess = siteAccess ? sameOriginUpload : localOnly;
+  addSalesOrdersRoutes(app, db, localOnly, salesClock, uploadAccess);
   addDictionaryRoutes(app, db, localOnly);
   addQueueRoutes(app, db, localOnly, queueClock, abcClock);
-  addAbcRoutes(app, db, localOnly, abcClock);
+  addAbcRoutes(app, db, localOnly, abcClock, uploadAccess);
   app.get('/api/exports/toro-forecast-16-week', (req, res) => {
     const { filename, csv } = exportToroForecast(db);
     res.attachment(filename).send(csv);
