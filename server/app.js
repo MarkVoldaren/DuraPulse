@@ -33,6 +33,13 @@ function localOnly(req, res, next) {
   next();
 }
 
+function hostedSalesImport(req, res, next) {
+  if (req.get('origin') !== `https://${req.get('host')}`) {
+    return res.status(403).json({ error: 'Upload the sales orders CSV from the DuraPulse page.' });
+  }
+  next();
+}
+
 export function createApp(db, { serveStatic = true, salesClock, queueClock, abcClock, siteAccess } = {}) {
   const app = express();
   app.disable('x-powered-by');
@@ -69,7 +76,8 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   addForecastRoutes(app, db, isLocalRequest);
   addHistoryRoutes(app, db, localOnly);
   addToroSalesRoutes(app, db);
-  addSalesOrdersRoutes(app, db, localOnly, salesClock);
+  // Hosted requests have already passed the site session check above.
+  addSalesOrdersRoutes(app, db, localOnly, salesClock, siteAccess ? hostedSalesImport : localOnly);
   addDictionaryRoutes(app, db, localOnly);
   addQueueRoutes(app, db, localOnly, queueClock, abcClock);
   addAbcRoutes(app, db, localOnly, abcClock);

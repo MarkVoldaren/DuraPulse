@@ -5,6 +5,35 @@ import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/database.js';
 import { salesOrders } from '../server/sales-orders.js';
 
+test('hosted sales order uploads require a session and the site origin', async t => {
+  const db = openDatabase(':memory:');
+  const app = createApp(db, { siteAccess: { password: 'test-password', sessionKey: 'test-key' } });
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => { server.close(); db.close(); });
+  await once(server, 'listening');
+  const host = `127.0.0.1:${server.address().port}`;
+  const base = `http://${host}`;
+  const login = await fetch(`${base}/sign-in`, {
+    method: 'POST', redirect: 'manual', body: new URLSearchParams({ password: 'test-password' }),
+  });
+  assert.equal(login.status, 303);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const columns = Object.values(salesOrders.columns);
+  const row = ['11/2/2026', '001DM', '000123', '01', 'Customer', 'Part A', '50.00', '0', 'St. Paul', '00042', 'Address', 'UPS', 'Pending Fulfillment', 'Work Order #001', '', '11/3/2026', 'Memo'];
+  const csv = [columns.join(','), row.join(',')].join('\n');
+  const upload = headers => {
+    const body = new FormData();
+    body.set('salesOrders', new Blob([csv]), 'orders.csv');
+    return fetch(`${base}/api/sales-orders/import`, { method: 'POST', headers, body });
+  };
+  assert.equal((await upload({ origin: `https://${host}` })).status, 401);
+  assert.equal((await upload({ cookie, origin: 'https://example.org' })).status, 403);
+  assert.equal((await upload({ cookie })).status, 403);
+  const result = await upload({ cookie, origin: `https://${host}` });
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).rowCount, 1);
+});
+
 test('sales orders preserve all fields and duplicates, replace independently, and roll back failures', async t => {
   const db = openDatabase(':memory:');
   const server = createApp(db).listen(0, '127.0.0.1');
