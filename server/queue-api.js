@@ -48,7 +48,7 @@ function batchView(db, batch) {
   return { id: batch.id, sessionId: batch.session_id, routeId: batch.route_id, routeName: batch.route_name, type: batch.type, state: batch.state, createdAt: batch.created_at, exportDate: batch.export_date, netSuiteUrl: batch.net_suite_url, finalizedAt: batch.finalized_at, restoredAt: batch.restored_at, inputs: batch.inputs ? JSON.parse(batch.inputs) : null,
     rowCount: db.prepare('SELECT count(*) n FROM queue_export_rows WHERE batch_id=?').get(batch.id).n, hasFiles: Boolean(batch.has_files) };
 }
-export function addQueueRoutes(app, db, localOnly, clock = () => new Date(), abcClock = () => new Date()) {
+export function addQueueRoutes(app, db, writeAccess, clock = () => new Date(), abcClock = () => new Date()) {
   createQueueSchema(db);
   const scheduleSecret = randomBytes(32);
   const scheduleToken = (session, mode, today) => createHmac('sha256', scheduleSecret).update(scheduleFingerprint(db, session, mode, today)).digest('hex');
@@ -56,7 +56,7 @@ export function addQueueRoutes(app, db, localOnly, clock = () => new Date(), abc
     .update(JSON.stringify(['salesCoverage', session.id, session.version, preview])).digest('hex');
   const json = express.json({ limit: '2mb' });
   const get = (path, fn) => app.get(path, handler(fn));
-  const post = (path, fn) => app.post(path, localOnly, json, handler(fn));
+  const post = (path, fn) => app.post(path, writeAccess, json, handler(fn));
   get('/api/production-queue', (req, res) => res.json(queueState(db, centralToday(abcClock()))));
   post('/api/production-queue/schedule/preview', (req, res) => {
     res.json(transaction(db, () => {

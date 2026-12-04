@@ -33,9 +33,9 @@ function localOnly(req, res, next) {
   next();
 }
 
-function sameOriginUpload(req, res, next) {
+function sameOriginWrite(req, res, next) {
   if (req.get('origin') !== `https://${req.get('host')}`) {
-    return res.status(403).json({ error: 'Upload the CSV from the DuraPulse page.' });
+    return res.status(403).json({ error: 'Submit this request from the DuraPulse page.' });
   }
   next();
 }
@@ -56,9 +56,9 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   });
   app.get('/api/database', (req, res) => res.json(getSummary(db)));
 
-  // Hosted uploads must pass both site sign-in and the same-origin check.
-  const uploadAccess = siteAccess ? sameOriginUpload : localOnly;
-  app.post('/api/import', uploadAccess, (req, res, next) => {
+  // Hosted writes using this guard also pass the site sign-in check above.
+  const writeAccess = siteAccess ? sameOriginWrite : localOnly;
+  app.post('/api/import', writeAccess, (req, res, next) => {
     if (!req.is('multipart/form-data')) {
       return res.status(400).json({ error: 'Upload the three files as multipart form data.' });
     }
@@ -76,12 +76,12 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   });
 
   addForecastRoutes(app, db, isLocalRequest);
-  addHistoryRoutes(app, db, uploadAccess);
+  addHistoryRoutes(app, db, writeAccess);
   addToroSalesRoutes(app, db);
-  addSalesOrdersRoutes(app, db, localOnly, salesClock, uploadAccess);
+  addSalesOrdersRoutes(app, db, localOnly, salesClock, writeAccess);
   addDictionaryRoutes(app, db, localOnly);
-  addQueueRoutes(app, db, localOnly, queueClock, abcClock);
-  addAbcRoutes(app, db, localOnly, abcClock, uploadAccess);
+  addQueueRoutes(app, db, writeAccess, queueClock, abcClock);
+  addAbcRoutes(app, db, localOnly, abcClock, writeAccess);
   app.get('/api/exports/toro-forecast-16-week', (req, res) => {
     const { filename, csv } = exportToroForecast(db);
     res.attachment(filename).send(csv);
