@@ -143,7 +143,7 @@ export function exportHistory(db) {
   }
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
 }
-export function addHistoryRoutes(app, db, localOnly) {
+export function addHistoryRoutes(app, db, uploadAccess) {
   initializeHistory(db);
   const base = '/api/toro-ship-history';
   app.get(base, (req, res) => res.json(historyStatus(db)));
@@ -151,7 +151,7 @@ export function addHistoryRoutes(app, db, localOnly) {
   app.get(`${base}/export`, (req, res) => res.type('text/csv').attachment('toro-ship-history.csv').send(exportHistory(db)));
   for (const recent of [false, true]) {
     const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 0 } }).single(recent ? 'recentShipments' : 'shipHistory');
-    app.post(`${base}/${recent ? 'recent/' : ''}import`, localOnly, (req, res, next) => {
+    app.post(`${base}/${recent ? 'recent/' : ''}import`, uploadAccess, (req, res, next) => {
       if (!req.is('multipart/form-data')) return res.status(400).json({ error: 'Upload one CSV as multipart form data.' });
       upload(req, res, error => {
         if (error) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: error.code === 'LIMIT_FILE_SIZE' ? 'Maximum file size is 25 MiB.' : 'Send one file in the correct CSV input.' });

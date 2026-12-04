@@ -76,7 +76,7 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   });
 
   addForecastRoutes(app, db, isLocalRequest);
-  addHistoryRoutes(app, db, localOnly);
+  addHistoryRoutes(app, db, uploadAccess);
   addToroSalesRoutes(app, db);
   addSalesOrdersRoutes(app, db, localOnly, salesClock, uploadAccess);
   addDictionaryRoutes(app, db, localOnly);
