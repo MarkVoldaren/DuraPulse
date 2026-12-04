@@ -17,8 +17,10 @@ export function addAbcRoutes(app,db,localOnly,clock=()=>new Date(),transferAcces
   const get=(path,fn)=>app.get(path,handler(fn));
   const jsonPost=(access,path,...fn)=>app.post(path,access,express.json({limit:'1mb'}),...fn.map(f=>handler(f)));
   const post=(path,...fn)=>jsonPost(localOnly,path,...fn);
-  function token(kind,data,extra={}) {if(previews.size>30)previews.delete(previews.keys().next().value);const key=randomUUID(),date=today();previews.set(key,{kind,data,extra,date,fingerprint:abcFingerprint(db,date,extra),expires:Date.now()+30*60000});return key;}
-  function consume(key,kind){const p=previews.get(key);if(!p||p.kind!==kind||p.expires<Date.now()||p.date!==today()||p.fingerprint!==abcFingerprint(db,today(),p.extra))abcFail('Preview expired or source data changed. Preview again.',409);return p;}
+  // Migration rechecks the target for conflicts inside the import transaction.
+  // Live forecasts and inventory are not inputs to a Locked ABC transfer.
+  function token(kind,data,extra={}) {if(previews.size>30)previews.delete(previews.keys().next().value);const key=randomUUID(),date=today();previews.set(key,{kind,data,extra,date,fingerprint:kind==='migration'?null:abcFingerprint(db,date,extra),expires:Date.now()+30*60000});return key;}
+  function consume(key,kind){const p=previews.get(key);if(!p||p.kind!==kind||p.expires<Date.now()||p.date!==today()||(p.fingerprint!==null&&p.fingerprint!==abcFingerprint(db,today(),p.extra)))abcFail('Preview expired or source data changed. Preview again.',409);return p;}
   function dataFor(req){const analysis=abcAnalysis(db,today());return {analysis,locked:lockedAnalysis(db,analysis,req.query.snapshotId)};}
   get('/api/toro-production-planning',(req,res)=>res.json(planningStatus(db)));
   app.post('/api/toro-production-planning/import',transferAccess,upload('planning'),handler((req,res)=>res.json(replacePlanning(db,parsePlanning(req.file),req.file.originalname))));
