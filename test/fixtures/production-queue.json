@@ -1,0 +1,8 @@
+{
+  "label": "Demo queue — isolated test data",
+  "rows": 55,
+  "material": ["DEMO-FILM", "Material", "V800"],
+  "laminate": ["DEMO-LAM", "Laminate", "467MP"],
+  "firstNeedDate": "2026-12-01",
+  "quantity": 100
+}

@@ -1,0 +1,82 @@
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import multer from 'multer';
+import { getSummary, replaceDatabase } from './database.js';
+import { datasets, ImportError, validateImport } from './import.js';
+import { addForecastRoutes } from './toro-route.js';
+import { addToroSalesRoutes } from './toro-sales.js';
+import { exportToroForecast } from './toro-export.js';
+import { addSalesOrdersRoutes } from './sales-orders.js';
+import { addDictionaryRoutes } from './dictionaries.js';
+import { addQueueRoutes } from './queue-api.js';
+import { addHistoryRoutes } from './toro-ship-history.js';
+import { addAbcRoutes } from './abc-api.js';
+
+const maxFileSize = 25 * 1024 * 1024;
+const upload = multer({
+  limits: { fileSize: maxFileSize + 1, files: 3, fields: 0 },
+  storage: multer.memoryStorage(),
+}).fields(Object.keys(datasets).map(name => ({ name, maxCount: 1 })));
+
+function isLocalRequest(req) {
+  const host = req.get('host');
+  const origin = req.get('origin');
+  return /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host ?? '') &&
+    (!origin || origin === `http://${host}`);
+}
+
+function localOnly(req, res, next) {
+  if (!isLocalRequest(req)) {
+    return res.status(403).json({ error: 'Open the upload page on localhost to replace the database.' });
+  }
+  next();
+}
+
+export function createApp(db, { serveStatic = true, salesClock, queueClock, abcClock } = {}) {
+  const app = express();
+  app.disable('x-powered-by');
+  app.use('/api', (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    next();
+  });
+  app.get('/api/database', (req, res) => res.json(getSummary(db)));
+
+  app.post('/api/import', localOnly, (req, res, next) => {
+    if (!req.is('multipart/form-data')) {
+      return res.status(400).json({ error: 'Upload the three files as multipart form data.' });
+    }
+    upload(req, res, error => {
+      if (error?.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'Maximum file size is 25 MiB.', file: datasets[error.field]?.label });
+      }
+      if (error) {
+        return res.status(400).json({ error: 'Send one file for each of the three CSV inputs.' });
+      }
+      next();
+    });
+  }, (req, res) => {
+    res.json(replaceDatabase(db, validateImport(req.files)));
+  });
+
+  addForecastRoutes(app, db, isLocalRequest);
+  addHistoryRoutes(app, db, localOnly);
+  addToroSalesRoutes(app, db);
+  addSalesOrdersRoutes(app, db, localOnly, salesClock);
+  addDictionaryRoutes(app, db, localOnly);
+  addQueueRoutes(app, db, localOnly, queueClock, abcClock);
+  addAbcRoutes(app, db, localOnly, abcClock);
+  app.get('/api/exports/toro-forecast-16-week', (req, res) => {
+    const { filename, csv } = exportToroForecast(db);
+    res.attachment(filename).send(csv);
+  });
+  if (serveStatic) app.use(express.static(fileURLToPath(new URL('../dist/', import.meta.url))));
+  app.use((error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    if (error instanceof ImportError) {
+      return res.status(400).json({ error: error.message, file: error.file, record: error.record });
+    }
+    console.error(error);
+    res.status(500).json({ error: 'The database operation failed. Check the server log for details.' });
+  });
+  return app;
+}

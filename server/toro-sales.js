@@ -1,0 +1,151 @@
+import { forecastStatus } from './toro-database.js';
+import { plants, windomPreview } from './windom.js';
+import { chicagoDate, isoDate, parseSalesDate } from '../shared/sales-dates.js';
+import { numberValue } from './abc-analysis.js';
+import { salesOrdersStatus } from './sales-orders.js';
+
+const forecastPlants = { '1002': plants.windom, '1027': plants.exmark, '1006': plants.tomah,
+  '1105': plants.plymouth, '1034': plants.intimidator, '1029': plants.juarez1029, '1030': plants.juarez1030 };
+
+// A forecast has no sales-order identity: schedule each plant/date independently.
+// Reuse the workbench preview so calendar, cutoff and carrier rules stay identical.
+export function forecastShipment(plantId, deliveryDate, today, { fallbackToJuarez = false } = {}) {
+  const plant = forecastPlants[plantId] ?? (fallbackToJuarez ? plants.juarez1030 : null);
+  if (!plant) return { date: null, reasons: [`No shipping rule for plant ${plantId}.`], warnings: [] };
+  const preview = windomPreview([{ internal_id: 'forecast', line_id: '1', row_id: 1,
+    name: plant.customer, status: 'Pending Approval', delivery_requested: deliveryDate,
+    provenance: {}, proposed: {}, original: {} }], today, () => 'Forecast', plant);
+  const order = preview.orders[0];
+  const ship = parseSalesDate(order.lines[0].proposed.ship_date);
+  return { date: !order.held && ship ? isoDate(ship) : null, reasons: order.reasons, warnings: order.warnings };
+}
+
+const key = value => String(value ?? '').trim().toUpperCase();
+const plantByCustomer = new Map(Object.entries(forecastPlants).map(([id, plant]) => [key(plant.customer), id]));
+
+export function readToroSales(db, filters = {}, now = new Date()) {
+  const useShipDates = filters.useShipDates === 'true';
+  const calculationDate = chicagoDate(now);
+  const reportDate = date => date && date < calculationDate ? calculationDate : date;
+  const start = filters.start || null;
+  const end = filters.end || null;
+  const search = filters.search?.toLowerCase();
+  for (const value of [start, end]) {
+    if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value)) throw new Error('Choose valid forecast dates.');
+  }
+  if (start && end && start > end) throw new Error('Start date must be on or before end date.');
+  const indexes = [new Map(), new Map()];
+  for (const item of db.prepare('SELECT item_id, item_name, upc_code, base_price FROM items').all()) {
+    [item.upc_code, item.item_name].forEach((value, i) => {
+      const normalized = key(value);
+      if (normalized) indexes[i].set(normalized, [...(indexes[i].get(normalized) ?? []), item]);
+    });
+  }
+  const forecastBounds = db.prepare('SELECT min(forecast_date) AS start, max(forecast_date) AS end FROM toro_demand').get();
+  const bounds = { start: reportDate(forecastBounds.start), end: reportDate(forecastBounds.end) };
+  const availablePlants = new Set(db.prepare('SELECT DISTINCT plant_id FROM toro_demand').all().map(row => row.plant_id));
+  const salesOrdersImportedAt = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sales_orders_status'").get()
+    ? salesOrdersStatus(db).importedAt : null;
+  const salesOrderIssues = [], salesRows = [];
+  if (salesOrdersImportedAt) {
+    const orders = db.prepare(`SELECT row_id, document_number, internal_id, line_id, name, status, item, upc_code,
+      quantity, quantity_fulfilled_received, delivery_requested FROM sales_orders ORDER BY row_id`);
+    for (const order of orders.iterate()) {
+      const plantId = plantByCustomer.get(key(order.name));
+      if (!plantId || /closed|cancelled|canceled|^billed$/i.test(order.status?.trim() ?? '')) continue;
+      const ordered = numberValue(order.quantity);
+      const fulfilled = numberValue(order.quantity_fulfilled_received);
+      const quantity = ordered !== null && fulfilled !== null && ordered >= 0 && fulfilled >= 0 ? ordered - fulfilled : null;
+      if (quantity !== null && quantity <= 0) continue;
+      const delivery = parseSalesDate(order.delivery_requested?.trim());
+      const sku = order.upc_code?.trim() || order.item?.trim() || '';
+      const matches = indexes[0].get(key(order.upc_code)) ?? indexes[1].get(key(order.item)) ?? [];
+      const item = matches.length === 1 ? matches[0] : null;
+      // A uniquely matched UPC lets orders imported by item name join the forecast SKU.
+      const canonicalUpc = item?.upc_code?.trim();
+      const part = canonicalUpc && indexes[0].get(key(canonicalUpc))?.length === 1 ? canonicalUpc : item?.item_name?.trim() || sku;
+      availablePlants.add(plantId);
+      if (quantity === null || !delivery) {
+        if (filters.plant && filters.plant !== plantId) continue;
+        if (search && !`${part} ${item?.item_name ?? order.item ?? ''}`.toLowerCase().includes(search)) continue;
+        const reasons = [];
+        if (quantity === null) reasons.push('Invalid ordered or fulfilled quantity.');
+        if (!delivery) reasons.push('Missing or invalid Delivery Requested.');
+        salesOrderIssues.push({ rowId: order.row_id, order: order.document_number || order.internal_id || String(order.row_id),
+          line: order.line_id, plant: plantId, sku: part, deliveryRequested: order.delivery_requested, reason: reasons.join(' ') });
+        continue;
+      }
+      const deliveryDate = isoDate(delivery);
+      const date = reportDate(deliveryDate);
+      if (!bounds.start || date < bounds.start) bounds.start = date;
+      if (!bounds.end || date > bounds.end) bounds.end = date;
+      if (filters.plant && filters.plant !== plantId) continue;
+      salesRows.push({ customer_part_number: part, plant_id: plantId, forecast_date: deliveryDate,
+        quantity, matches, searchPart: order.item });
+    }
+  }
+  const daily = new Map(), skus = new Map(), plants = new Map();
+  const totals = { revenue: 0, quantity: 0, pricedQuantity: 0, unpricedQuantity: 0 };
+  const shippingIssues = new Map(), shipmentCache = new Map();
+  let unscheduledQuantity = 0;
+  const accumulate = (target, quantity, revenue, priced) => {
+    target.quantity += quantity; target.revenue += revenue;
+    target.pricedQuantity += priced ? quantity : 0; target.unpricedQuantity += priced ? 0 : quantity;
+  };
+  const blank = () => ({ revenue: 0, quantity: 0, pricedQuantity: 0, unpricedQuantity: 0 });
+  const rows = db.prepare(`SELECT * FROM toro_demand WHERE (? = '' OR forecast_date >= ?) AND (? = '' OR forecast_date <= ?) AND (? = '' OR plant_id = ?) ORDER BY forecast_date`);
+  // Today's bucket includes every earlier delivery date, even when filtered to today.
+  const sourceStart = !useShipDates && start && start > calculationDate ? start : '';
+  const sourceEnd = useShipDates ? '' : end ?? '';
+  function* demandRows() {
+    yield* rows.iterate(sourceStart, sourceStart, sourceEnd, sourceEnd, filters.plant || '', filters.plant || '');
+    yield* salesRows;
+  }
+  for (const row of demandRows()) {
+    const sku = row.customer_part_number;
+    const matches = row.matches ?? indexes[0].get(key(sku)) ?? indexes[1].get(key(sku)) ?? [];
+    const item = matches.length === 1 ? matches[0] : null;
+    if (search && !`${sku} ${item?.item_name ?? row.searchPart ?? ''}`.toLowerCase().includes(search)) continue;
+    const deliveryDate = row.forecast_date;
+    let forecastDate = reportDate(deliveryDate);
+    if (useShipDates && deliveryDate >= calculationDate) {
+      const cacheKey = JSON.stringify([row.plant_id, deliveryDate]);
+      if (!shipmentCache.has(cacheKey)) shipmentCache.set(cacheKey, forecastShipment(row.plant_id, deliveryDate, calculationDate));
+      const shipment = shipmentCache.get(cacheKey);
+      forecastDate = reportDate(shipment.date);
+      if (forecastDate && (start && forecastDate < start || end && forecastDate > end)) continue;
+      if (!forecastDate) unscheduledQuantity += row.quantity;
+      for (const reason of [...shipment.reasons, ...shipment.warnings]) {
+        const issueKey = JSON.stringify([row.plant_id, deliveryDate, reason]);
+        const issue = shippingIssues.get(issueKey) ?? { plant: row.plant_id, deliveryDate, shipDate: forecastDate, reason, quantity: 0 };
+        issue.quantity += row.quantity; shippingIssues.set(issueKey, issue);
+      }
+      if (!forecastDate) continue;
+    }
+    if (start && forecastDate < start || end && forecastDate > end) continue;
+    const raw = item?.base_price?.trim();
+    const price = raw && /^(?:\$\s*)?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw.replace(/[$,\s]/g, '')) : null;
+    const priced = price !== null && Number.isFinite(price);
+    const revenue = priced ? row.quantity * price : 0;
+    const status = matches.length > 1 ? 'Ambiguous part match' : !item ? 'No matching part' : !priced ? 'Missing / invalid Base Price' : 'Priced';
+    if (!daily.has(forecastDate)) daily.set(forecastDate, { date: forecastDate, ...blank() });
+    const skuKey = JSON.stringify([key(sku), item?.item_id ?? null, status]);
+    if (!skus.has(skuKey)) skus.set(skuKey, { skuKey, sku, itemName: item?.item_name ?? row.searchPart ?? '', basePrice: priced ? price : null, status, ...blank() });
+    if (!plants.has(row.plant_id)) plants.set(row.plant_id, { plant: row.plant_id, ...blank() });
+    for (const target of [totals, daily.get(forecastDate), skus.get(skuKey), plants.get(row.plant_id)]) accumulate(target, row.quantity, revenue, priced);
+  }
+  const dates = [...daily.keys()].sort();
+  return { bounds, range: { start: start ?? (useShipDates ? dates[0] : bounds.start) ?? null, end: end ?? (useShipDates ? dates.at(-1) : bounds.end) ?? null }, useShipDates, calculationDate,
+    shippingIssues: [...shippingIssues.values()], unscheduledQuantity, importedAt: forecastStatus(db).importedAt,
+    salesOrdersImportedAt, salesOrderIssues, availablePlants: [...availablePlants].sort(),
+    totals, daily: dates.map(date => daily.get(date)), skus: [...skus.values()].sort((a, b) => b.revenue - a.revenue || a.sku.localeCompare(b.sku)),
+    plants: [...plants.values()].sort((a, b) => b.revenue - a.revenue) };
+}
+
+export function addToroSalesRoutes(app, db) {
+  app.get('/api/toro-sales', (req, res) => {
+    const filters = Object.fromEntries(['start', 'end', 'plant', 'search', 'useShipDates'].map(k => [k, typeof req.query[k] === 'string' ? req.query[k].trim() : '']));
+    try { res.json(readToroSales(db, filters)); }
+    catch (error) { if (/Choose valid|Start date/.test(error.message)) return res.status(400).json({ error: error.message }); throw error; }
+  });
+}

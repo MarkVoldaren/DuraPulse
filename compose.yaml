@@ -1,0 +1,12 @@
+services:
+  durapulse:
+    build: .
+    environment:
+      RUNNING_ABC_SNAPSHOT_PASSWORD: ${RUNNING_ABC_SNAPSHOT_PASSWORD:-}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - parts-data:/data
+
+volumes:
+  parts-data:

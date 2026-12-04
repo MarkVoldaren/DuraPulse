@@ -1,0 +1,47 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { test } from 'node:test';
+import { createApp } from '../server/app.js';
+import { openDatabase } from '../server/database.js';
+import { salesOrders } from '../server/sales-orders.js';
+
+test('sales orders preserve all fields and duplicates, replace independently, and roll back failures', async t => {
+  const db = openDatabase(':memory:');
+  const server = createApp(db).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); db.close(); });
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}/api/sales-orders`;
+  const status = async () => (await fetch(base)).json();
+  const upload = (csv, options = {}) => {
+    const body = new FormData();
+    body.set('salesOrders', new Blob([csv]), 'orders.csv');
+    return fetch(`${base}/import`, { method: 'POST', body, ...options });
+  };
+  const columns = Object.keys(salesOrders.columns);
+  const values = ['11/2/2026', '001DM', '000123', '01', 'Customer, "A"\nReceiving', 'Part A', '50.00', '0', 'St. Paul', '00042', 'Address', 'UPS', 'Pending Fulfillment', 'Work Order #001', '', '11/3/2026', 'Memo, "quoted"\nTwo lines'];
+  const escape = value => `"${value.replaceAll('"', '""')}"`;
+  const header = Object.values(salesOrders.columns).map(escape).join(',');
+  const row = values.map(escape).join(',');
+  assert.equal((await status()).importedAt, null);
+  db.exec("INSERT INTO items (item_id) VALUES ('keep')");
+  assert.equal((await upload(`\uFEFF${header}\r\n${row}\r\n${row}`)).status, 200);
+  const old = await status();
+  assert.equal(old.rowCount, 2);
+  const stored = db.prepare('SELECT * FROM sales_orders ORDER BY row_id').all();
+  for (const record of stored) {
+    assert.deepEqual(columns.map(column => record[column]), values.map(value => value === '' ? null : value));
+  }
+  for (const csv of [header, `wrong\nvalue`, `${header}\n"unclosed`]) {
+    assert.equal((await upload(csv)).status, 400);
+    assert.deepEqual(await status(), old);
+  }
+  assert.equal((await upload(`${header}\n${row}`, { headers: { Origin: 'https://example.org' } })).status, 403);
+  db.exec(`CREATE TRIGGER reject_sales BEFORE INSERT ON sales_orders BEGIN SELECT RAISE(ABORT, 'Forced failure'); END`);
+  assert.equal((await upload(`${header}\n${row}`)).status, 500);
+  assert.deepEqual(await status(), old);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM sales_orders').get().n, 2);
+  db.exec('DROP TRIGGER reject_sales');
+  assert.equal((await upload(`${header}\n${row}`)).status, 200);
+  assert.equal((await status()).rowCount, 1);
+  assert.equal(db.prepare('SELECT item_id FROM items').get().item_id, 'keep');
+});
