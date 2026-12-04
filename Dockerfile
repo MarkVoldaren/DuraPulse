@@ -24,8 +24,8 @@ RUN mkdir /data && chown node:node /data
 COPY --from=build /app/package.json ./
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
-COPY server ./server
-COPY shared ./shared
+COPY --chown=node:node server ./server
+COPY --chown=node:node shared ./shared
 USER node
 EXPOSE 3000
 CMD ["node", "server/index.js"]
