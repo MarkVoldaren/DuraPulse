@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { applyAbcCostBasis, getAnalysisUnitCost } from '../shared/abc.js';
 import { abcKey, abcFail, digest, selectedSnapshot } from './abc-store.js';
 import { dictionaryEntries, materialCostRates } from './dictionaries.js';
@@ -110,7 +111,15 @@ export function lockedAnalysis(db,analysis,requested,partKeys) {
 }
 export function abcFingerprint(db,today,extra={}) {
   const queries=['SELECT * FROM items ORDER BY item_id','SELECT * FROM bom_connectors ORDER BY item_id,bom_id','SELECT * FROM bom_components ORDER BY row_id','SELECT * FROM toro_ship_history ORDER BY part_number,ship_date,plant_name','SELECT * FROM sales_orders ORDER BY row_id','SELECT * FROM toro_demand ORDER BY customer_part_number,plant_id,forecast_date','SELECT * FROM dictionary_entries ORDER BY type,part','SELECT * FROM material_cost_rates ORDER BY normalized_key','SELECT * FROM abc_state ORDER BY kind,part_key','SELECT * FROM abc_selections ORDER BY part_key','SELECT * FROM abc_planning ORDER BY row_id','SELECT * FROM abc_settings ORDER BY key','SELECT * FROM abc_snapshots ORDER BY id','SELECT * FROM abc_snapshot_rows ORDER BY id','SELECT * FROM queue_rows ORDER BY id','SELECT * FROM queue_sessions ORDER BY id','SELECT * FROM queue_routes','SELECT * FROM queue_demands ORDER BY id','SELECT * FROM sales_orders_status','SELECT * FROM toro_import_status','SELECT * FROM toro_ship_history_imports ORDER BY kind','SELECT * FROM import_summary','SELECT * FROM abc_planning_status','SELECT * FROM dictionary_status ORDER BY type'];
-  return digest({today,extra,data:queries.map(q=>db.prepare(q).all())});
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify({ today, extra }) + '\n');
+  for (const query of queries) {
+    hash.update(query + '\n');
+    for (const row of db.prepare(query).iterate()) {
+      hash.update(JSON.stringify(row) + '\n');
+    }
+  }
+  return hash.digest('hex');
 }
 export function saveAbcSelection(db,partNumber,selection){
   const item=db.prepare('SELECT * FROM items WHERE item_id=?').get(selection.itemId);if(!item||abcKey(item.upc_code)!==abcKey(partNumber))abcFail('The item does not match this UPC.');

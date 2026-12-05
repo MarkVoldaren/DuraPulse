@@ -81,7 +81,7 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   addSalesOrdersRoutes(app, db, localOnly, salesClock, writeAccess);
   addDictionaryRoutes(app, db, localOnly);
   addQueueRoutes(app, db, writeAccess, queueClock, abcClock);
-  addAbcRoutes(app, db, localOnly, abcClock, writeAccess);
+  addAbcRoutes(app, db, writeAccess, abcClock);
   app.get('/api/exports/toro-forecast-16-week', (req, res) => {
     const { filename, csv } = exportToroForecast(db);
     res.attachment(filename).send(csv);
