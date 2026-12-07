@@ -11,6 +11,8 @@ import { salesOrders } from '../server/sales-orders.js';
 import { csv } from '../server/dictionaries.js';
 import { designate } from '../server/sales-workbench.js';
 import { windomPreview, WINDOM, plants } from '../server/windom.js';
+import { plantShippingRules } from '../server/plant-shipping.js';
+import { forecastShipment } from '../server/toro-sales.js';
 import { addDays, businessDay, chicagoDate, formatSalesDate, nextTuesday, parseSalesDate, truckDate } from '../shared/sales-dates.js';
 
 const snapshot = rows => csv([Object.values(salesOrders.columns), ...rows.map(r => Object.keys(salesOrders.columns).map(f => r[f] ?? ''))]);
@@ -177,12 +179,85 @@ async function start(db, t, clock) {
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}/api/sales-orders`;
   return {
+    origin: new URL(base).origin,
     get: async path => (await fetch(base + path)).json(),
     text: async path => (await fetch(base + path)).text(),
     post: (path, body, headers = {}) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }),
     upload: content => { const data = new FormData(); data.set('salesOrders', new Blob([content]), 'sales.csv'); return fetch(base + '/import', { method: 'POST', body: data }); },
   };
 }
+
+test('saving an imported Ship Date as manual resolves a Plymouth hold and schedules the other lines', async t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  const app = await start(db, t, () => new Date('2026-12-07T16:00:00Z'));
+  const common = { name: plants.plymouth.customer, ship_date: '12/7/2026' };
+  assert.equal((await app.upload(snapshot([
+    line('plymouth', '12/11/2026', common),
+    line('plymouth', '12/21/2026', { ...common, line_id: '2' }),
+  ]))).status, 200);
+  const queue = await app.get('/queue');
+  const body = { revision: queue.revision };
+  const preview = async () => (await app.post('/plymouth/preview', body)).json();
+  const save = value => app.post('/draft', { ...body, rowId: queue.rows[0].row_id, field: 'ship_date', value });
+  assert.match((await preview()).orders[0].reasons.join(' '), /Line 1: no Friday UPS Ground shipment/);
+
+  assert.equal((await save(common.ship_date)).status, 200);
+  const resolved = await preview();
+  assert.equal(resolved.orders[0].held, false);
+  assert.equal(resolved.orders[0].lines[0].manualShipDate, true);
+  assert.equal((await app.post('/plymouth/apply', { ...body, token: resolved.token })).status, 200);
+  const { rows } = await app.get('/queue');
+  assert.deepEqual(rows.map(row => [row.ship_date, row.provenance.ship_date, row.changed]), [
+    ['12/7/2026', 'manual', false], ['12/18/2026', 'plymouth', true],
+  ]);
+
+  assert.equal((await save(null)).status, 200);
+  assert.equal((await preview()).orders[0].held, true);
+});
+
+test('plant shipping dictionary edits persist and invalidate affected sales previews and exports', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'plant-shipping-'));
+  const path = join(dir, 'sales.sqlite');
+  const db = openDatabase(path);
+  t.after(async () => { db.close(); await rm(dir, { recursive: true, force: true }); });
+  const app = await start(db, t, () => new Date('2026-11-19T16:00:00Z'));
+  const url = `${app.origin}/api/dictionaries/plant-shipping`;
+  const { rows: rules } = await (await fetch(url)).json();
+  assert.equal(rules.length, 7);
+  const plymouth = rules.find(rule => rule.key === 'plymouth');
+  assert.deepEqual([plymouth.day, plymouth.transitDays, plymouth.earlyDays, plymouth.upsDays, plymouth.allowSameDay], [5, 1, 5, null, true]);
+  const save = rule => fetch(`${url}/entry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rule) });
+  assert.equal((await save({ ...plymouth, day: 0 })).status, 400);
+  assert.equal((await app.upload(snapshot([
+    line('weekly', '11/25/2026', { name: plants.plymouth.customer }),
+    line('manual', '11/25/2026', { name: plants.plymouth.customer }),
+  ]))).status, 200);
+  const queue = await app.get('/queue');
+  const body = { revision: queue.revision };
+  const preview = async () => (await app.post('/plymouth/preview', body)).json();
+  const apply = token => app.post('/plymouth/apply', { ...body, token });
+  assert.equal((await app.post('/draft', { ...body, rowId: queue.rows[1].row_id, field: 'ship_date', value: '11/24/2026' })).status, 200);
+  const before = await preview();
+  assert.equal(before.orders[0].lines[0].proposed.ship_date, '11/20/2026');
+  assert.equal((await apply(before.token)).status, 200);
+  const stale = await preview();
+  assert.equal((await save({ ...plymouth, day: 1, transitDays: 2, earlyDays: 0 })).status, 200);
+  assert.equal((await save(plymouth)).status, 409);
+  assert.equal((await apply(stale.token)).status, 409);
+  assert.equal((await app.get('/queue')).exportCount, 0);
+
+  const updated = await preview();
+  assert.equal(updated.departureDay, 'Monday');
+  assert.deepEqual(updated.orders.map(order => order.lines[0].proposed.ship_date), ['11/23/2026', '11/24/2026']);
+  assert.equal((await apply(updated.token)).status, 200);
+  const reopened = openDatabase(path);
+  try {
+    const saved = plantShippingRules(reopened);
+    assert.equal(saved.plymouth.version, 1);
+    assert.equal(forecastShipment('1105', '2026-11-25', '2026-11-19', { rules: saved }).date, '2026-11-23');
+  } finally { reopened.close(); }
+});
 
 test('Windom API preview/apply is atomic, persistent, revision bound, and holds block line export', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'windom-')); const path = join(dir, 'sales.sqlite');

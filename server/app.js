@@ -8,6 +8,7 @@ import { addToroSalesRoutes } from './toro-sales.js';
 import { exportToroForecast } from './toro-export.js';
 import { addSalesOrdersRoutes } from './sales-orders.js';
 import { addDictionaryRoutes } from './dictionaries.js';
+import { addPlantShippingRoutes } from './plant-shipping.js';
 import { addQueueRoutes } from './queue-api.js';
 import { addHistoryRoutes } from './toro-ship-history.js';
 import { addAbcRoutes } from './abc-api.js';
@@ -79,6 +80,7 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   addHistoryRoutes(app, db, writeAccess);
   addToroSalesRoutes(app, db);
   addSalesOrdersRoutes(app, db, localOnly, salesClock, writeAccess);
+  addPlantShippingRoutes(app, db, localOnly);
   addDictionaryRoutes(app, db, localOnly);
   addQueueRoutes(app, db, writeAccess, queueClock, abcClock);
   addAbcRoutes(app, db, writeAccess, abcClock);

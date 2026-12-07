@@ -1,36 +1,25 @@
 import express from 'express';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { addDays, businessDay, chicagoDate, formatSalesDate, nextTruckDay, parseSalesDate, truckDate, weekday } from '../shared/sales-dates.js';
+import { addBusinessDays, addDays, chicagoDate, formatSalesDate, nextTruckDay, parseSalesDate, truckDate, weekday } from '../shared/sales-dates.js';
 import { dictionaryEntries } from './dictionaries.js';
-import { INTIMIDATOR_CUSTOMER, unknownDesignation } from '../shared/sales-customers.js';
+import { unknownDesignation } from '../shared/sales-customers.js';
+import { defaultShippingRule, plants, plantShippingRules } from './plant-shipping.js';
 
-export const WINDOM = 'Toro Company : The Toro Company - 02';
-export const JUAREZ_1030 = 'Toro Company : Toro Princ. Mfg. Singapore Pte.Ltd 1030';
-export const plants = {
-  windom: { name: 'Windom', customer: WINDOM, day: 2, carrier: 'ABF Freight - 3rd Party Billing' },
-  exmark: { name: 'Exmark', customer: 'Toro Company : The Toro Company - 27', day: 3, carrier: 'SAIA - 3rd Party Billing' },
-  tomah: { name: 'Tomah', customer: 'Toro Company : The Toro Company - 06', day: 1, carrier: 'XPO - 3rd Party Billing' },
-  plymouth: { name: 'Plymouth', customer: 'Toro Company : The Toro Company - 05', day: 5, carrier: 'UPS Ground', groundOnly: true },
-  intimidator: { name: 'Intimidator', customer: INTIMIDATOR_CUSTOMER, day: 5, carrier: 'UPS Ground', groundOnly: true },
-  juarez1030: { name: 'Juarez 1030', customer: JUAREZ_1030, day: 4, carrier: 'Other', noDesignation: true, crossDock: 'PROTRANS' },
-  juarez1029: { name: 'Juarez 1029', customer: 'Toro Company : Toro Princ. Mfg. Singapore Pte.Ltd. 1029', day: 5, carrier: 'UPS Ground', noDesignation: true, crossDock: 'UPS' },
-};
+export { plants, WINDOM, JUAREZ_1030 } from './plant-shipping.js';
 
-function juarezShipment(delivery, firstShipment, departureDay) {
-  // Arrival is one week after departure (five business days).
-  // Round up to the first departure that meets the 15-business-day window.
-  let earliestArrival = delivery;
-  for (let i = 0; i < 15; i++) earliestArrival = businessDay(earliestArrival, -1);
-  const earliestDeparture = nextTruckDay(addDays(earliestArrival, -8), departureDay);
+function juarezShipment(delivery, firstShipment, rule) {
+  const earliestShip = addBusinessDays(delivery, -(rule.earlyDays + rule.transitDays));
+  const earliestDeparture = nextTruckDay(addDays(earliestShip, -1), rule.day);
   return earliestDeparture < firstShipment ? firstShipment : earliestDeparture;
 }
 export function invalidateWindom(db, order) {
   db.prepare("UPDATE windom_orders SET status='review', reasons=? WHERE internal_id=?").run(JSON.stringify(['Saved edits changed. Run the plant preview and apply again.']), order);
 }
-export function windomPreview(rows, todayString, designate, plant = plants.windom, maps = {}) {
+export function windomPreview(rows, todayString, designate, plant = plants.windom, maps = {}, rule = defaultShippingRule(plant)) {
   const today = parseSalesDate(todayString);
-  const cutoff = plant.groundOnly ? addDays(today, -1) : today;
-  const firstShipment = nextTruckDay(cutoff, plant.day);
+  const cutoff = rule.allowSameDay ? addDays(today, -1) : today;
+  const firstShipment = nextTruckDay(cutoff, rule.day);
+  const departureDay = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][rule.day];
   const selected = new Set(rows.filter(r => r.name === plant.customer && r.status === 'Pending Approval').map(r => r.internal_id));
   const groups = new Map();
   for (const row of rows) if (selected.has(row.internal_id)) {
@@ -51,26 +40,27 @@ export function windomPreview(rows, todayString, designate, plant = plants.windo
     let ups = plant.groundOnly === true;
     const proposals = lines.map(row => {
       const delivery = parseSalesDate(row.delivery_requested);
+      const overdue = rule.shipOverdueToday && delivery && delivery < today;
       const manualShip = row.provenance.ship_date === 'manual' ? parseSalesDate(row.proposed.ship_date) : null;
       const deliveryIssues = manualShip ? warnings : reasons;
       if (!delivery) deliveryIssues.push(`Line ${row.line_id || '?'}: missing or invalid Delivery Requested.`);
-      else if (!weekday(delivery) && !(plant === plants.tomah && delivery < today)) deliveryIssues.push(`Line ${row.line_id || '?'}: weekend Delivery Requested.`);
+      else if (!weekday(delivery) && !overdue) deliveryIssues.push(`Line ${row.line_id || '?'}: weekend Delivery Requested.`);
       const manual = row.provenance.toro_prod_line === 'manual' && row.proposed.toro_prod_line?.trim();
       const designation = plant.groundOnly || plant.noDesignation ? (row.toro_prod_line ?? '') : manual ? row.proposed.toro_prod_line : designate(plant.customer, row.upc_code, maps);
       if (plant === plants.windom && (!designation?.trim() || unknownDesignation(designation))) reasons.push(`Line ${row.line_id || '?'}: unknown ${plant.name} designation; save a manual Toro Prod Line #.`);
-      let truck = delivery && weekday(delivery) ? truckDate(delivery, cutoff, plant.day) : null;
+      let truck = !plant.crossDock && delivery && weekday(delivery) ? truckDate(delivery, cutoff, rule.day, rule.transitDays, rule.earlyDays) : null;
       if (manualShip) {
-        const arrival = plant.groundOnly && (!manualCarrier || manualCarrier === 'UPS Ground') ? businessDay(manualShip, 1) : null;
+        const arrival = plant.groundOnly && (!manualCarrier || manualCarrier === 'UPS Ground') ? addBusinessDays(manualShip, rule.transitDays) : null;
         warnings.push(`Line ${row.line_id || '?'}: using saved Ship Date ${formatSalesDate(manualShip)}.` +
           (arrival ? ` Estimated UPS Ground arrival ${formatSalesDate(arrival)}${delivery && arrival > delivery ? ' is after the requested date' : ''}.` :
             delivery && manualShip > delivery ? ' Ship Date is after the requested date.' : ''));
       }
       if (!manualShip && plant.crossDock && delivery) {
-        truck = juarezShipment(delivery, firstShipment, plant.day);
-        const arrival = addDays(truck, 7);
-        if (arrival > delivery) warnings.push(`Line ${row.line_id || '?'}: estimated arrival ${formatSalesDate(arrival)} is after the requested date. Scheduled on the next available ${plant.day === 4 ? 'Thursday' : 'Friday'}.`);
+        truck = overdue ? today : juarezShipment(delivery, firstShipment, rule);
+        const arrival = addBusinessDays(truck, rule.transitDays);
+        if (arrival > delivery) warnings.push(`Line ${row.line_id || '?'}: estimated arrival ${formatSalesDate(arrival)} is after the requested date. Scheduled ${overdue ? 'today' : `on the next available ${departureDay}`}.`);
       }
-      if (!manualShip && plant.groundOnly && delivery && weekday(delivery) && !truck) reasons.push(`Line ${row.line_id || '?'}: no Friday UPS Ground shipment can meet the requested date.`);
+      if (!manualShip && plant.groundOnly && delivery && weekday(delivery) && !truck && !overdue) reasons.push(`Line ${row.line_id || '?'}: no ${departureDay} UPS Ground shipment can meet the requested date.`);
       if (!truck && !manualShip) ups = true;
       return { rowId: row.row_id, lineId: row.line_id, item: row.item, upc: row.upc_code, deliveryRequested: row.delivery_requested,
         original: row.original, current: Object.fromEntries(['toro_prod_line', 'ship_date', 'ship_via'].map(f => [f, row[f] ?? ''])),
@@ -78,9 +68,8 @@ export function windomPreview(rows, todayString, designate, plant = plants.windo
     });
     const carrier = manualCarrier || (ups ? 'UPS Ground' : plant.carrier);
     for (const line of proposals) {
-      let ship = ups && !plant.groundOnly && line.delivery ? businessDay(line.delivery, -1) : line.truck;
-      if (ship && ups && plant === plants.exmark) ship = businessDay(ship, -1);
-      if (plant === plants.tomah && line.delivery && line.delivery < today) ship = today;
+      let ship = ups && rule.upsDays !== null && line.delivery ? addBusinessDays(line.delivery, -rule.upsDays) : line.truck;
+      if (rule.shipOverdueToday && line.delivery && line.delivery < today) ship = today;
       if (line.manualShipDate) ship = line.manualShip;
       line.proposed = { toro_prod_line: line.designation, ship_date: ship ? formatSalesDate(ship) : '', ship_via: line.manualShipVia ? line.current.ship_via : carrier };
       if (ship && ship < today) reasons.push(`Line ${line.lineId || '?'}: ${line.manualShipDate ? 'saved' : 'calculated'} Ship Date ${formatSalesDate(ship)} is before today.`);
@@ -88,7 +77,7 @@ export function windomPreview(rows, todayString, designate, plant = plants.windo
     }
     orders.push({ internalId: id, documentNumber: lines[0].document_number, method: manualCarrier ? 'Manual Ship Via' : carrier.startsWith('UPS ') ? 'UPS' : 'Truck', held: reasons.length > 0, reasons: [...new Set(reasons)], warnings, lines: proposals });
   }
-  return { calculationDate: todayString, nextShipment: formatSalesDate(firstShipment), nextTruck: plant.groundOnly ? null : formatSalesDate(firstShipment), ...(plant === plants.windom ? { nextTuesday: formatSalesDate(firstShipment) } : {}), orders,
+  return { calculationDate: todayString, nextShipment: formatSalesDate(firstShipment), departureDay, nextTruck: plant.groundOnly ? null : formatSalesDate(firstShipment), ...(plant === plants.windom && rule.day === 2 ? { nextTuesday: formatSalesDate(firstShipment) } : {}), orders,
     summary: { orders: orders.length, lines: orders.reduce((n, o) => n + o.lines.length, 0), held: orders.filter(o => o.held).length,
       unknown: orders.flatMap(order => order.lines).filter(line => unknownDesignation(line.proposed.toro_prod_line)).length,
       manual: orders.filter(o => !o.held && o.method === 'Manual Ship Via').length,
@@ -99,7 +88,7 @@ export function addWindomRoutes(app, db, localOnly, helpers, clock = () => new D
   for (const [key, plant] of Object.entries(plants)) {
     const entries = () => key === 'exmark' || key === 'tomah' ? dictionaryEntries(db, key) : [];
     const secret = randomBytes(32);
-    const state = () => createHash('sha256').update(JSON.stringify({ revision: helpers.revision(db), dictionary: entries(),
+    const state = rule => createHash('sha256').update(JSON.stringify({ revision: helpers.revision(db), dictionary: entries(), rule,
       drafts: db.prepare('SELECT * FROM sales_drafts ORDER BY row_id, field').all(), reviews: db.prepare('SELECT * FROM windom_orders ORDER BY internal_id').all() })).digest('hex');
     const signature = payload => createHmac('sha256', secret).update(payload).digest('base64url');
     const token = payload => { const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url'); return `${encoded}.${signature(encoded)}`; };
@@ -108,11 +97,13 @@ export function addWindomRoutes(app, db, localOnly, helpers, clock = () => new D
       if (db.prepare('SELECT version FROM sales_format WHERE id=1').get().version !== 2) return res.status(409).json({ error: 'Import the new sales snapshot with Toro Prod Line #, Delivery Requested, and Memo (Main) before scheduling.' });
       next();
     };
-    const previewFor = date => windomPreview(helpers.queueData(db).rows, date, helpers.designate, plant, { [key]: new Map(entries().map(row => [row[0], row])) });
+    const previewFor = (date, rule) => windomPreview(helpers.queueData(db).rows, date, helpers.designate, plant,
+      { [key]: new Map(entries().map(row => [row[0], row])) }, rule);
     app.post(`/api/sales-orders/${key}/preview`, localOnly, express.json(), requireFormat, (req, res) => {
       const date = chicagoDate(clock());
-      const preview = previewFor(date);
-      res.json({ ...preview, token: token({ state: state(), date }) });
+      const rule = plantShippingRules(db)[key];
+      const preview = previewFor(date, rule);
+      res.json({ ...preview, token: token({ state: state(rule), date }) });
     });
     app.post(`/api/sales-orders/${key}/apply`, localOnly, express.json(), requireFormat, (req, res) => {
       let payload;
@@ -125,11 +116,12 @@ export function addWindomRoutes(app, db, localOnly, helpers, clock = () => new D
       const date = chicagoDate(clock());
       db.exec('BEGIN IMMEDIATE');
       try {
-        if (payload.state !== state() || payload.date !== date) {
+        const rule = plantShippingRules(db)[key];
+        if (payload.state !== state(rule) || payload.date !== date) {
           db.exec('ROLLBACK');
-          return res.status(409).json({ error: 'The snapshot, dictionary, saved edits, review state, or Chicago date changed. Preview again.' });
+          return res.status(409).json({ error: 'The snapshot, dictionary, shipping rule, saved edits, review state, or Chicago date changed. Preview again.' });
         }
-        const preview = previewFor(date);
+        const preview = previewFor(date, rule);
         for (const order of preview.orders) {
           if (!order.held) for (const line of order.lines) for (const [field, value] of Object.entries(line.proposed)) {
             if (field === 'toro_prod_line' && (plant.groundOnly || plant.noDesignation || line.manualDesignation)) continue;

@@ -17,18 +17,21 @@ export function businessDay(date, direction) {
   while (!weekday(result)) result = addDays(result, direction);
   return result;
 }
+export function addBusinessDays(date, days) {
+  const direction = Math.sign(days);
+  for (let remaining = Math.abs(days); remaining > 0; remaining--) date = businessDay(date, direction);
+  return date;
+}
 export function nextTruckDay(today, day = 2) { return addDays(today, (day - today.getUTCDay() + 7) % 7 || 7); }
 export const nextTuesday = today => nextTruckDay(today);
-export function truckDate(delivery, today, day = 2) {
+export function truckDate(delivery, today, day = 2, transitDays = 1, earlyDays = 5) {
   const first = nextTruckDay(today, day);
   if (delivery < first) return null;
-  // The latest Tuesday strictly before delivery is sufficient: earlier trucks
-  // cannot improve a failed early-arrival window.
-  let ship = addDays(delivery, -1);
+  // Start at the latest departure that can arrive by the requested date.
+  let ship = addBusinessDays(delivery, -transitDays);
   ship = addDays(ship, -((ship.getUTCDay() - day + 7) % 7));
   if (ship < first) return null;
-  const arrival = businessDay(ship, 1);
-  let latest = arrival;
-  for (let i = 0; i < 5; i++) latest = businessDay(latest, 1);
+  const arrival = addBusinessDays(ship, transitDays);
+  const latest = addBusinessDays(arrival, earlyDays);
   return arrival <= delivery && delivery <= latest ? ship : null;
 }

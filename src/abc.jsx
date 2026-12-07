@@ -8,11 +8,12 @@ async function api(path,options={}){
     throw new Error(`The server returned an unexpected response (HTTP ${response.status}).`);
   }
   const data=await response.json();
-  if(!response.ok)throw new Error(data.error??'ABC request failed.');
+  if(!response.ok)throw Object.assign(new Error(data.error??'ABC request failed.'),{status:response.status});
   return data;
 }
 async function downloadCsv(path){const response=await fetch(path);if(!response.ok){const result=await response.json();throw new Error(result.error??'Could not export CSV.');}const blob=await response.blob(),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=/filename="?([^";]+)/.exec(response.headers.get('content-disposition')??'')?.[1]??'abc.csv';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 const post=(path,body)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+export { api, post, downloadCsv, num, money, ErrorText, PartSelection, Kpis };
 function ErrorText({error}){return error?<p role="alert" className="error">{error}</p>:null;}
 export function AbcInputs({active=true}){
   const [planning,setPlanning]=useState(null),[error,setError]=useState(''),[message,setMessage]=useState(''),[pending,setPending]=useState(false),[transfer,setTransfer]=useState(null);

@@ -104,7 +104,8 @@ export function filterRows(rows, customer = '', state = 'all') {
 }
 export function saveDraft(db, row, field, value, source = 'manual') {
   const original = db.prepare(`SELECT ${field} AS value FROM sales_orders WHERE row_id = ?`).get(row);
-  if (value === null || value === (original.value ?? '')) db.prepare('DELETE FROM sales_drafts WHERE row_id = ? AND field = ?').run(row, field);
+  const manualShipDate = source === 'manual' && field === 'ship_date';
+  if (value === null || (!manualShipDate && value === (original.value ?? ''))) db.prepare('DELETE FROM sales_drafts WHERE row_id = ? AND field = ?').run(row, field);
   else db.prepare('INSERT OR REPLACE INTO sales_drafts (row_id, field, value, source) VALUES (?, ?, ?, ?)').run(row, field, value, source);
 }
 function shipmentToken(rows) {

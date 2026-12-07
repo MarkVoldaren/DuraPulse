@@ -1,0 +1,250 @@
+<style>
+#locked-abc-mock {
+  color-scheme: light dark;
+  --surface: light-dark(#ffffff,#111b2a);
+  --canvas: light-dark(#f3f6fa,#0c1421);
+  --line: light-dark(#d8e1ec,#2a394d);
+  --ink: light-dark(#15243b,#edf4ff);
+  --quiet: light-dark(#4e6077,#aabbd0);
+  --blue: light-dark(#2155af,#93baff);
+  --tint: light-dark(#eaf2ff,#1b304d);
+  --warn: light-dark(#884510,#f7bb81);
+  color: var(--ink); background: var(--canvas); border: 1px solid var(--line);
+  border-radius: 14px; overflow: hidden; font: 14px/1.45 system-ui,sans-serif;
+}
+#locked-abc-mock * { box-sizing:border-box; }
+#locked-abc-mock [hidden] { display:none !important; }
+#locked-abc-mock h1, #locked-abc-mock h2, #locked-abc-mock h3, #locked-abc-mock p { margin:0; }
+#locked-abc-mock h1 {font-size:30px;letter-spacing:-.03em;}
+#locked-abc-mock h2 {font-size:20px;}
+#locked-abc-mock h3 {font-size:14px;}
+#locked-abc-mock .chrome { padding:16px 22px; border-bottom:1px solid var(--line); background:var(--surface); }
+#locked-abc-mock .body {padding:20px;}
+#locked-abc-mock .lineup {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+#locked-abc-mock .spread {justify-content:space-between;}
+#locked-abc-mock .muted {color:var(--quiet);font-size:12px;}
+#locked-abc-mock .warning {color:var(--warn);}
+#locked-abc-mock .tag {border-radius:5px;background:var(--tint);color:var(--blue);padding:2px 7px;font-size:12px;font-weight:600;}
+#locked-abc-mock .baseline {margin:14px 0 18px;padding:10px 12px;border:1px solid var(--line);background:var(--surface);border-radius:8px;}
+#locked-abc-mock button, #locked-abc-mock select, #locked-abc-mock input, #locked-abc-mock textarea {font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:7px;padding:6px 9px;max-width:100%;}
+#locked-abc-mock button {cursor:pointer;font-weight:600;}
+#locked-abc-mock button[aria-pressed=true] {background:var(--tint);color:var(--blue);border-color:var(--blue);}
+#locked-abc-mock button.primary {background:light-dark(#2155af,#a8c7ff);color:light-dark(#fff,#10213c);border-color:transparent;}
+#locked-abc-mock button:disabled {opacity:.55;cursor:default;}
+#locked-abc-mock .layout {display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,31%);gap:12px;margin-top:12px;}
+#locked-abc-mock .layout:has(aside[hidden]) {grid-template-columns:minmax(0,1fr);}
+#locked-abc-mock .pane {min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:10px;}
+#locked-abc-mock .pad {padding:13px;}
+#locked-abc-mock .stack {display:grid;gap:12px;}
+#locked-abc-mock .scroll {overflow:auto;}
+#locked-abc-mock table {width:100%;border-collapse:collapse;font-size:13px;}
+#locked-abc-mock th, #locked-abc-mock td {text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);}
+#locked-abc-mock thead {background:var(--canvas);color:var(--quiet);}
+#locked-abc-mock td.num, #locked-abc-mock th.num {text-align:right;font-variant-numeric:tabular-nums;}
+#locked-abc-mock tr.chosen {background:var(--tint);}
+#locked-abc-mock td:first-child, #locked-abc-mock th:first-child {position:sticky;left:0;background:var(--surface);}
+#locked-abc-mock tr.chosen td:first-child {background:var(--tint);}
+#locked-abc-mock .part {background:none;border:0;padding:0;color:var(--blue);white-space:nowrap;}
+#locked-abc-mock dl {display:grid;grid-template-columns:1fr auto;gap:5px 10px;margin:0;}
+#locked-abc-mock dd {margin:0;font-weight:600;}
+#locked-abc-mock textarea {width:100%;resize:vertical;margin-top:4px;}
+#locked-abc-mock dialog {width:min(650px,calc(100% - 20px));max-height:90%;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:16px;}
+#locked-abc-mock dialog::backdrop {background:#07112288;}
+#locked-abc-mock summary {cursor:pointer;color:var(--blue);}
+@media(max-width:750px){#locked-abc-mock .layout {grid-template-columns:minmax(0,1fr);} #locked-abc-mock .body {padding:12px;}}
+</style>
+<div id="locked-abc-mock">
+  <header class="chrome lineup"><strong>DuraPulse</strong><span class="muted">/ &nbsp; Planning &nbsp; / &nbsp; Locked ABC</span></header>
+  <div class="body">
+    <div class="lineup spread"><h1>Locked ABC</h1><button type="button" data-open="reports">Reports &amp; exports</button></div>
+    <div class="baseline lineup spread">
+      <div class="lineup"><span class="tag" id="abc-baseline-state">Active baseline</span><strong id="abc-baseline-name">Locked ABC · Nov 30, 2026</strong><span class="muted" id="abc-basis">Stack Cost</span></div>
+      <div class="lineup"><button type="button" data-open="sources">Import status</button><button type="button" data-open="baselines">Manage baselines</button></div>
+    </div>
+    <div class="lineup spread">
+      <div class="lineup" aria-label="Planning scope">
+        <button data-scope="Standard" aria-pressed="true">Standard</button><button data-scope="Outsourced" aria-pressed="false">Outsourced</button>
+      </div>
+      <button class="primary" type="button" data-open="queue" id="abc-queue-open">Review Standard queue top-up</button>
+    </div>
+    <div class="layout">
+      <section class="pane" aria-label="Parts">
+        <div class="pad stack">
+          <div class="lineup" aria-label="Part views">
+            <button data-view="priority" aria-pressed="true">Build priority</button><button data-view="all" aria-pressed="false">All parts</button><button data-view="held" aria-pressed="false">Held</button><button data-view="review" aria-pressed="false">Needs review</button>
+          </div>
+          <div class="lineup spread"><input id="abc-search" aria-label="Search parts" placeholder="Search part or description"><label>Class <select id="abc-class"><option value="">All</option><option>A</option><option>B</option><option>C</option><option>C0</option></select></label></div>
+        </div>
+        <div class="scroll">
+          <table><thead><tr><th>Part</th><th>Class</th><th class="num">Net avail.</th><th class="num">WIP</th><th class="num">Safety gap<br>before WIP</th><th>Status</th></tr></thead><tbody id="abc-rows"></tbody></table>
+        </div>
+        <p class="pad muted" id="abc-count" aria-live="polite"></p>
+      </section>
+      <aside class="pane pad stack" id="abc-detail" aria-label="Part details">
+        <div><div class="lineup spread"><h2 id="abc-part"></h2><button id="abc-close-part" aria-label="Close part details">×</button></div><p class="muted" id="abc-desc"></p></div>
+        <dl id="abc-stock"></dl>
+        <p id="abc-explain"></p>
+        <div><h3>WO / combo</h3><p class="muted" id="abc-wo"></p></div>
+        <div><label for="abc-note"><strong>Build-priority note</strong></label><textarea id="abc-note" rows="2"></textarea><div class="lineup spread"><button id="abc-save-note">Save note</button><span class="muted" id="abc-note-status" role="status"></span></div></div>
+        <div><button id="abc-hold-open" data-open="hold">Hold part</button><p id="abc-hold-scope" class="muted">Holds apply across baselines.</p></div>
+      </aside>
+    </div>
+  </div>
+  <dialog data-dialog="queue" aria-labelledby="abc-queue-title"><div class="stack">
+    <div class="lineup spread"><h2 id="abc-queue-title">Review queue top-up</h2><button data-close aria-label="Close queue review">×</button></div>
+    <div><strong id="abc-queue-scope"></strong><p class="muted" id="abc-queue-baseline"></p></div>
+    <label>Queue threshold <select id="abc-threshold"><option value="reorder">Below reorder after WIP</option><option value="safety">Below safety after WIP</option></select></label>
+    <p id="abc-queue-summary"></p>
+    <div class="scroll"><table><thead><tr><th>Part</th><th>Change</th><th>Queue qty</th><th>Supplement due</th></tr></thead><tbody id="abc-queue-rows"></tbody></table></div>
+    <p class="muted">Applies to the full scope, regardless of table filters. Manual and forecast demand are preserved.</p>
+    <div class="lineup spread"><span role="status" id="abc-applied" class="muted"></span><button id="abc-apply" class="primary">Apply changes</button></div>
+  </div></dialog>
+  <dialog data-dialog="baselines" aria-labelledby="abc-manage-title"><div class="stack">
+    <div class="lineup spread"><h2 id="abc-manage-title">Manage baselines</h2><button data-close aria-label="Close baselines">×</button></div>
+    <label>Viewing <select id="abc-baseline"><option value="current">Nov 30, 2026 · Stack Cost</option><option value="history">Oct 5, 2026 · Average Cost</option></select></label>
+    <button id="abc-activate">Make viewed baseline active</button>
+  </div></dialog>
+  <dialog data-dialog="sources" aria-labelledby="abc-sources-title"><div class="stack">
+    <div class="lineup spread"><h2 id="abc-sources-title">Import status</h2><button data-close aria-label="Close import status">×</button></div>
+    <dl><dt>Inventory, Stack Cost, open orders</dt><dd>Dec 5 · 7:40 AM</dd><dt>Toro Forecast and Ship History</dt><dd>Dec 4 · 4:20 PM</dd><dt>Production Planning</dt><dd>Dec 5 · 7:55 AM</dd></dl>
+    <p class="muted">Current imports supply live inventory and work orders. The viewed baseline supplies class, safety stock, and reorder point.</p>
+  </div></dialog>
+  <dialog data-dialog="reports" aria-labelledby="abc-reports-title"><div class="stack">
+    <div class="lineup spread"><h2 id="abc-reports-title">Reports &amp; exports</h2><button data-close aria-label="Close reports">×</button></div>
+    <p id="abc-report-scope"></p>
+    <details><summary>CSV exports · full scope</summary><p>Parts table, Costing, Produce, Expedite, Art Memo, and Incorrect Art Memos.</p></details>
+    <details><summary>Physical stock health</summary><p id="abc-kpi"></p><p class="muted">Daily capture records Standard and Outsourced. Held and C0 parts are excluded.</p></details>
+  </div></dialog>
+  <dialog data-dialog="hold" aria-labelledby="abc-hold-title"><div class="stack">
+    <div class="lineup spread"><h2 id="abc-hold-title">Hold part</h2><button data-close aria-label="Cancel hold change">×</button></div>
+    <p>Holds apply across baselines.</p>
+    <label id="abc-reason-label">Hold reason <input id="abc-reason"></label>
+    <div class="lineup"><button data-close>Cancel</button><button class="primary" id="abc-hold-confirm">Save hold</button></div>
+  </div></dialog>
+</div>
+<script>
+(() => {
+  const root = document.getElementById('locked-abc-mock');
+  const get = id => root.querySelector('#abc-' + id);
+  const parts = [
+    {id:'104-7821', name:'Deck spindle housing', cls:'A', hand:180, orders:60, wip:60, safety:320, reorder:400, wo:'WO 52841 / Combo 311 · Dec 8', note:'Confirm machine time before releasing.'},
+    {id:'106-4109', name:'Idler arm bracket', cls:'B', hand:110, orders:30, wip:130, safety:160, reorder:240, wo:'WO 52852 · Dec 9'},
+    {id:'108-2270', name:'Belt guide', cls:'B', hand:62, orders:18, wip:0, safety:100, reorder:140},
+    {id:'112-6355', name:'Drive plate', cls:'C', hand:70, orders:25, wip:0, safety:80, reorder:120},
+    {id:'116-8310', name:'Mounting flange', cls:'C', hand:58, orders:0, wip:0, safety:90, reorder:120, held:true, reason:'Awaiting engineering disposition.'},
+    {id:'119-5401', name:'Bearing retainer', cls:'B', hand:45, orders:12, wip:0, safety:80, reorder:100, review:true},
+    {id:'124-8015', name:'Spacer collar', cls:'C0', hand:98, orders:0, wip:0, safety:0, reorder:0},
+    {id:'128-1602', name:'Welded support arm', cls:'A', hand:74, orders:34, wip:20, safety:180, reorder:240, out:true, wo:'WO 52910 · Dec 11'},
+    {id:'132-8762', name:'Pivot assembly', cls:'B', hand:120, orders:60, wip:130, safety:120, reorder:175, out:true}
+  ];
+  let scope = 'Standard', view = 'priority', selected = parts[0], active = 'current';
+  const dialogs = Object.fromEntries([...root.querySelectorAll('dialog')].map(dialog => [dialog.dataset.dialog, dialog]));
+  const baseline = () => get('baseline').value;
+  const name = () => baseline() === 'current' ? 'Locked ABC · Nov 30, 2026' : 'Locked ABC · Oct 5, 2026';
+  const net = p => p.hand - p.orders;
+  const safety = p => baseline() === 'history' ? Math.round(p.safety * .8) : p.safety;
+  const reorder = p => baseline() === 'history' ? Math.round(p.reorder * .8) : p.reorder;
+  const gap = p => Math.max(safety(p) - net(p), 0);
+  const status = p => p.held ? 'Held' : p.review ? 'Needs review' : p.cls === 'C0' ? 'C0' : net(p) + p.wip >= safety(p) ? 'Safety covered' : 'Below safety';
+  const scoped = () => parts.filter(p => Boolean(p.out) === (scope === 'Outsourced'));
+  const priority = p => !p.held && !p.review && p.cls !== 'C0' && gap(p) > 0;
+  const visible = () => scoped().filter(p =>
+    (view === 'all' || view === 'priority' && priority(p) || view === 'held' && p.held || view === 'review' && p.review)
+    && (!get('class').value || p.cls === get('class').value)
+    && (p.id + ' ' + p.name).toLowerCase().includes(get('search').value.trim().toLowerCase())
+  ).sort((a, b) => gap(b) - gap(a));
+  const notes = {};
+  const noteKey = p => baseline() + '/' + p.id;
+  function renderRows() {
+    const rows = visible();
+    get('rows').innerHTML = rows.map(p => '<tr' + (selected === p ? ' class="chosen"' : '') + '><td><button class="part" data-part="' + p.id + '" aria-pressed="' + (p === selected) + '">' + p.id + '</button><div class="muted">' + p.name + '</div></td><td><span class="tag">' + p.cls + '</span></td><td class="num">' + net(p) + '</td><td class="num">' + p.wip + '</td><td class="num">' + gap(p) + '</td><td>' + status(p) + '</td></tr>').join('');
+    get('count').textContent = rows.length ? rows.length + ' shown · ' + scoped().length + ' ' + scope + ' parts in sample' : 'No matching parts in this view.';
+  }
+  function renderDetail() {
+    get('detail').hidden = !selected;
+    if (!selected) return;
+    const p = selected;
+    get('part').textContent = p.id;
+    get('desc').textContent = p.name + ' · Locked class ' + p.cls;
+    get('stock').innerHTML = [['On hand',p.hand],['Open orders',p.orders],['Net available',net(p)],['WIP',p.wip],['Available after WIP',net(p)+p.wip],['Locked safety',safety(p)],['Locked reorder',reorder(p)]].map(([label,value]) => '<dt>' + label + '</dt><dd>' + value + '</dd>').join('');
+    get('explain').textContent = p.review ? 'Resolve the item and BOM revision before queueing.' : p.held ? 'Hold reason: ' + p.reason : 'Safety gap before WIP: ' + gap(p) + ' · ' + status(p) + ' after WIP';
+    get('explain').classList.toggle('warning', !p.held && net(p)+p.wip < safety(p));
+    get('wo').textContent = p.wo || 'No work-order reference';
+    get('note').value = notes[noteKey(p)] ?? (baseline() === 'current' ? p.note || '' : '');
+    get('note-status').textContent = '';
+    get('hold-open').textContent = p.held ? 'Release hold' : 'Hold part';
+  }
+  function renderBaseline() {
+    const isActive = baseline() === active;
+    get('baseline-state').textContent = isActive ? 'Active baseline' : 'Viewing historical baseline';
+    get('baseline-name').textContent = name();
+    get('basis').textContent = baseline() === 'current' ? 'Stack Cost' : 'Original basis: Average Cost';
+    get('activate').disabled = isActive;
+    renderRows(); renderDetail();
+  }
+  function renderQueue() {
+    const eligible = p => !p.held && !p.review && p.cls !== 'C0' && net(p)+p.wip < (get('threshold').value === 'safety' ? safety(p) : reorder(p));
+    const rows = scoped().flatMap(p => {
+      const old = p.id === '106-4109' ? {base:80, supplement:120} : p.id === '116-8310' ? {base:35, supplement:75} : {base:0, supplement:0};
+      const previous = old.base + old.supplement;
+      if (p.review) return [{id:p.id,change:'Skipped · BOM review',qty:'—',due:'—'}];
+      if (!eligible(p)) return old.supplement ? [{id:p.id,change:'Remove ABC supplement',qty:previous + ' → ' + old.base,due:'—'}] : [];
+      const target = reorder(p) + Math.max(safety(p) - net(p) - p.wip, 0);
+      return [{id:p.id,change:previous ? 'Update ABC supplement' : 'Add ABC supplement',qty:previous + ' → ' + Math.max(old.base,target),due:p.wo ? 'Dec ' + (p.out ? '11' : p.id === '106-4109' ? '9' : '8') : 'Dec 18'}];
+    });
+    get('queue-scope').textContent = 'All ' + scope + ' parts · ' + scoped().length + ' in sample';
+    get('queue-baseline').textContent = 'Baseline: ' + name();
+    get('queue-summary').textContent = ['Add','Update','Remove','Skipped'].map(action => action + ' ' + rows.filter(r => r.change.startsWith(action)).length).join(' · ');
+    get('queue-rows').innerHTML = rows.map(r => '<tr><td>' + r.id + '</td><td>' + r.change + '</td><td>' + r.qty + '</td><td>' + r.due + '</td></tr>').join('');
+    get('apply').textContent = 'Apply ' + scope + ' queue changes';
+    get('apply').disabled = !rows.some(r => !r.change.startsWith('Skipped'));
+    get('applied').textContent = '';
+  }
+  function open(kind) {
+    if (kind === 'queue') renderQueue();
+    if (kind === 'reports') {
+      get('report-scope').textContent = scope + ' · ' + name() + ' · Printed priority report: ' + visible().filter(priority).length + ' filtered parts.';
+      get('kpi').textContent = scoped().filter(p => !p.held && p.cls !== 'C0' && p.hand < safety(p)).length + ' ' + scope + ' parts below safety on physical On Hand.';
+    }
+    if (kind === 'hold') {
+      get('hold-title').textContent = (selected.held ? 'Release hold · ' : 'Hold part · ') + selected.id;
+      get('reason-label').hidden = Boolean(selected.held);
+      get('reason').value = '';
+      get('hold-confirm').textContent = selected.held ? 'Release hold' : 'Save hold';
+    }
+    dialogs[kind].showModal();
+  }
+  root.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    const {open: kind, scope: nextScope, view: nextView, part} = button.dataset;
+    if (kind) open(kind);
+    if ('close' in button.dataset) button.closest('dialog').close();
+    if (nextScope || nextView) {
+      if (nextScope) {
+        scope = nextScope;
+        get('queue-open').textContent = 'Review ' + scope + ' queue top-up';
+      }
+      if (nextView) view = nextView;
+      root.querySelectorAll('[data-scope],[data-view]').forEach(control => control.setAttribute('aria-pressed', control.dataset.scope === scope || control.dataset.view === view));
+      selected = visible()[0];
+      renderRows(); renderDetail();
+    }
+    if (part) { selected = parts.find(p => p.id === part); renderRows(); renderDetail(); get('rows').querySelector('[data-part="' + part + '"]').focus(); }
+  });
+  get('search').addEventListener('input', renderRows);
+  get('class').addEventListener('change', renderRows);
+  get('baseline').addEventListener('change', renderBaseline);
+  get('activate').addEventListener('click', () => { active = baseline(); renderBaseline(); dialogs.baselines.close(); });
+  get('threshold').addEventListener('change', renderQueue);
+  get('close-part').addEventListener('click', () => { selected = null; renderRows(); renderDetail(); get('search').focus(); });
+  get('save-note').addEventListener('click', () => { notes[noteKey(selected)] = get('note').value; get('note-status').textContent = 'Saved in this mockup'; });
+  get('hold-confirm').addEventListener('click', () => {
+    selected.held = !selected.held;
+    selected.reason = selected.held ? get('reason').value || 'No reason recorded' : '';
+    dialogs.hold.close(); renderRows(); renderDetail();
+  });
+  get('apply').addEventListener('click', () => { get('applied').textContent = 'Apply simulated'; get('apply').disabled = true; });
+  renderBaseline();
+})();
+</script>

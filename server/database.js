@@ -2,6 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { datasets } from './import.js';
+import { createPlantShippingRules } from './plant-shipping.js';
 
 const schemas = Object.entries(datasets);
 const idColumns = dataset => dataset.requiredIds ?? dataset.key;
@@ -37,6 +38,7 @@ export function openDatabase(path) {
       summary TEXT NOT NULL
     ) STRICT;
   `);
+  createPlantShippingRules(db);
   return db;
 }
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { forecastShipment } from './toro-sales.js';
+import { plantShippingRules } from './plant-shipping.js';
 import { forecastStatus } from './toro-database.js';
 import { getSummary } from './database.js';
 import { resolvePart } from './queue-parts.js';
@@ -27,6 +28,7 @@ function stock(value) {
 export function scheduleFingerprint(db, session, mode, today) {
   const hash = createHash('sha256');
   hash.update(JSON.stringify([session.id, session.version, session.routes, mode, today]));
+  hash.update(JSON.stringify(plantShippingRules(db)));
   for (const query of ['SELECT * FROM items ORDER BY item_id',
     'SELECT * FROM bom_connectors ORDER BY item_id,bom_id',
     'SELECT * FROM bom_components ORDER BY row_id',
@@ -40,6 +42,7 @@ export function scheduleFingerprint(db, session, mode, today) {
 }
 
 function readForecastRequirements(db, today, { end, itemIds } = {}) {
+  const rules = plantShippingRules(db);
   const indexes = [new Map(), new Map()], items = new Map();
   for (const item of db.prepare('SELECT * FROM items ORDER BY item_id').iterate()) {
     for (const [i, value] of [item.upc_code, item.item_name].entries()) {
@@ -59,7 +62,7 @@ function readForecastRequirements(db, today, { end, itemIds } = {}) {
     if (itemIds && !itemIds.has(item.item_id)) continue;
     if (!items.has(item.item_id)) items.set(item.item_id, { item, lines: [] });
     const cacheKey = JSON.stringify([row.plant_id, row.forecast_date]);
-    if (!shipments.has(cacheKey)) shipments.set(cacheKey, forecastShipment(row.plant_id, row.forecast_date, today, { fallbackToJuarez: true }));
+    if (!shipments.has(cacheKey)) shipments.set(cacheKey, forecastShipment(row.plant_id, row.forecast_date, today, { fallbackToJuarez: true, rules }));
     const shipment = shipments.get(cacheKey);
     const substituted = !shipment.date || shipment.date < today;
     const shipDate = substituted ? today : shipment.date;

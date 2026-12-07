@@ -1,30 +1,33 @@
 import { forecastStatus } from './toro-database.js';
-import { plants, windomPreview } from './windom.js';
+import { windomPreview } from './windom.js';
+import { plants, plantShippingRules } from './plant-shipping.js';
 import { chicagoDate, isoDate, parseSalesDate } from '../shared/sales-dates.js';
 import { numberValue } from './abc-analysis.js';
 import { salesOrdersStatus } from './sales-orders.js';
 
-const forecastPlants = { '1002': plants.windom, '1027': plants.exmark, '1006': plants.tomah,
-  '1105': plants.plymouth, '1034': plants.intimidator, '1029': plants.juarez1029, '1030': plants.juarez1030 };
+const forecastPlants = { '1002': 'windom', '1027': 'exmark', '1006': 'tomah',
+  '1105': 'plymouth', '1034': 'intimidator', '1029': 'juarez1029', '1030': 'juarez1030' };
 
 // A forecast has no sales-order identity: schedule each plant/date independently.
 // Reuse the workbench preview so calendar, cutoff and carrier rules stay identical.
-export function forecastShipment(plantId, deliveryDate, today, { fallbackToJuarez = false } = {}) {
-  const plant = forecastPlants[plantId] ?? (fallbackToJuarez ? plants.juarez1030 : null);
-  if (!plant) return { date: null, reasons: [`No shipping rule for plant ${plantId}.`], warnings: [] };
+export function forecastShipment(plantId, deliveryDate, today, { fallbackToJuarez = false, rules } = {}) {
+  const plantKey = Object.hasOwn(forecastPlants, plantId) ? forecastPlants[plantId] : fallbackToJuarez ? 'juarez1030' : null;
+  if (!plantKey) return { date: null, reasons: [`No shipping rule for plant ${plantId}.`], warnings: [] };
+  const plant = plants[plantKey];
   const preview = windomPreview([{ internal_id: 'forecast', line_id: '1', row_id: 1,
     name: plant.customer, status: 'Pending Approval', delivery_requested: deliveryDate,
-    provenance: {}, proposed: {}, original: {} }], today, () => 'Forecast', plant);
+    provenance: {}, proposed: {}, original: {} }], today, () => 'Forecast', plant, {}, rules?.[plantKey]);
   const order = preview.orders[0];
   const ship = parseSalesDate(order.lines[0].proposed.ship_date);
   return { date: !order.held && ship ? isoDate(ship) : null, reasons: order.reasons, warnings: order.warnings };
 }
 
 const key = value => String(value ?? '').trim().toUpperCase();
-const plantByCustomer = new Map(Object.entries(forecastPlants).map(([id, plant]) => [key(plant.customer), id]));
+const plantByCustomer = new Map(Object.entries(forecastPlants).map(([id, plantKey]) => [key(plants[plantKey].customer), id]));
 
 export function readToroSales(db, filters = {}, now = new Date()) {
   const useShipDates = filters.useShipDates === 'true';
+  const rules = useShipDates ? plantShippingRules(db) : undefined;
   const calculationDate = chicagoDate(now);
   const reportDate = date => date && date < calculationDate ? calculationDate : date;
   const start = filters.start || null;
@@ -110,7 +113,7 @@ export function readToroSales(db, filters = {}, now = new Date()) {
     let forecastDate = reportDate(deliveryDate);
     if (useShipDates && deliveryDate >= calculationDate) {
       const cacheKey = JSON.stringify([row.plant_id, deliveryDate]);
-      if (!shipmentCache.has(cacheKey)) shipmentCache.set(cacheKey, forecastShipment(row.plant_id, deliveryDate, calculationDate));
+      if (!shipmentCache.has(cacheKey)) shipmentCache.set(cacheKey, forecastShipment(row.plant_id, deliveryDate, calculationDate, { rules }));
       const shipment = shipmentCache.get(cacheKey);
       forecastDate = reportDate(shipment.date);
       if (forecastDate && (start && forecastDate < start || end && forecastDate > end)) continue;

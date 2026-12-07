@@ -17,6 +17,17 @@ const fields = {
   location: 'Location', shipping_address: 'Shipping Address', status: 'Status', associated_print_work_order: 'Associated Print/Work Order', memo_main: 'Memo (Main)',
 };
 const editable = ['ship_via', 'toro_prod_line', 'ship_date'];
+const salesColumns = [
+  ['document_number', 'Order', 6.5], ['name', 'Customer', 9], ['item', 'Item', 8],
+  ['quantity', 'Qty', 4], ['ship_date', 'Ship Date', 9], ['delivery_requested', 'Delivery Requested', 7],
+  ['ship_via', 'Ship Via', 10.5], ['toro_prod_line', 'Toro Prod Line #', 8], ['queue', 'Queue', 6.5],
+  ['memo_main', 'Memo (Main)', 10],
+];
+const extraSalesColumns = [
+  ['quantity_fulfilled_received', 'Fulfilled / Received', 7], ['status', 'Status', 8], ['line_id', 'Line ID', 5],
+  ['internal_id', 'Internal ID', 6], ['upc_code', 'UPC Code', 8], ['location', 'Location', 8],
+  ['associated_print_work_order', 'Print / Work Order', 8], ['shipping_address', 'Shipping Address', 13],
+];
 const pageSize = 50;
 function Pagination({ page, setPage, total }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
@@ -37,8 +48,8 @@ function sortRows(rows, sort, getValue) {
     return sort.direction === 'asc' ? result : -result;
   });
 }
-function SortHeading({ field, label, sort, change }) {
-  return <th scope="col" aria-sort={sort.field === field ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
+function SortHeading({ field, label, sort, change, className }) {
+  return <th scope="col" className={className} aria-sort={sort.field === field ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
     <button className="column-sort" onClick={() => change({ field, direction: sort.field === field && sort.direction === 'asc' ? 'desc' : 'asc' })}>{label}{sort.field === field ? sort.direction === 'asc' ? ' ↑' : ' ↓' : ''}</button>
   </th>;
 }
@@ -46,16 +57,83 @@ function EditCell({ row, field, save, pending }) {
   const [value, setValue] = useState(row[field] ?? '');
   useEffect(() => setValue(row[field] ?? ''), [row[field], row.row_id]);
   const staged = Object.hasOwn(row.proposed, field);
+  const canSave = field === 'ship_date'
+    ? Boolean(parseSalesDate(value)) && (value !== row[field] || row.provenance[field] !== 'manual')
+    : value !== (row[field] ?? '');
   return <div className="edit-cell">
-    <span className="original">Original: {row.original[field] || '—'}</span>
+    <span className="original" title={`Original: ${row.original[field] || '—'}`}>Original: {row.original[field] || '—'}</span>
     {field === 'ship_via' ? <select aria-label={`${fields[field]} for order ${row.document_number} line ${row.line_id}`} value={shipViaOptions.includes(value) ? value : ''} disabled={pending} onChange={e => setValue(e.target.value)}>
       {!shipViaOptions.includes(value) && <option value="" disabled>{value ? `Current: ${value} — choose an option` : 'Choose Ship Via'}</option>}
       {shipViaOptions.map(option => <option key={option} value={option}>{option}</option>)}
     </select> : field === 'ship_date' ? <input type="date" aria-label={`${fields[field]} for order ${row.document_number} line ${row.line_id}`} value={parseSalesDate(value) ? isoDate(parseSalesDate(value)) : ''} disabled={pending} onChange={e => setValue(e.target.value ? formatSalesDate(parseSalesDate(e.target.value)) : '')} /> : <input aria-label={`${fields[field]} for order ${row.document_number} line ${row.line_id}`} value={value} disabled={pending} onChange={e => setValue(e.target.value)} />}
-    <div className="cell-actions"><button disabled={pending || value === (row[field] ?? '')} onClick={() => save(row.row_id, field, value)}>Save</button>
+    <div className="cell-actions"><button disabled={pending || !canSave} onClick={() => save(row.row_id, field, value)}>Save</button>
       <button disabled={pending || !staged} onClick={() => save(row.row_id, field, null)}>Revert</button>
       {staged && <span className="badge">{{ manual: 'Manual', windom: 'Windom', exmark: 'Exmark', tomah: 'Tomah', plymouth: 'Plymouth', intimidator: 'Intimidator', juarez1030: 'Juarez 1030', juarez1029: 'Juarez 1029' }[row.provenance[field]] ?? 'Auto'} proposal</span>}</div>
   </div>;
+}
+function SalesLineDetails({ row, close }) {
+  const dialog = useRef(null);
+  useEffect(() => { dialog.current.showModal(); }, []);
+  return <dialog ref={dialog} className="modal panel sales-line-details" aria-labelledby="sales-line-title" onClose={close}>
+    <div className="sales-line-heading">
+      <h2 id="sales-line-title">Order {row.document_number || '—'} · Line {row.line_id || '—'}</h2>
+      <button autoFocus onClick={() => dialog.current.close()}>Close</button>
+    </div>
+    <h3>Memo (Main)</h3>
+    <p className="sales-line-memo">{row.memo_main || 'No memo'}</p>
+    <dl className="sales-line-fields">
+      {Object.entries(fields).filter(([field]) => !['document_number', 'line_id', 'memo_main'].includes(field)).map(([field, label]) => <div key={field}>
+        <dt>{label}</dt>
+        <dd>{row[field] || '—'}{editable.includes(field) && row.original[field] !== row[field] && <span className="original">Original: {row.original[field] || '—'}</span>}</dd>
+      </div>)}
+    </dl>
+  </dialog>;
+}
+function SalesLineTable({ rows, sort, setSort, save, pending, revision, showAllColumns }) {
+  const [detail, setDetail] = useState(null);
+  const columns = showAllColumns ? [...salesColumns, ...extraSalesColumns] : salesColumns;
+  const minWidth = columns.reduce((width, [, , columnWidth]) => width + columnWidth, 0);
+
+  function openDetails(event, row) {
+    event.currentTarget.focus({ preventScroll: true });
+    setDetail(row);
+  }
+
+  function renderCell(row, field) {
+    const detailLabel = `Order ${row.document_number || '—'} line ${row.line_id || '—'}`;
+    if (field === 'document_number') return <>
+      <button type="button" className="sales-detail-button" aria-haspopup="dialog" aria-label={`${detailLabel} details`}
+        title={row.document_number || undefined} onClick={event => openDetails(event, row)}>
+        {row.document_number || '—'}
+      </button>
+      <span className="sales-line-number">Line {row.line_id || '—'}</span>
+    </>;
+    if (field === 'memo_main' && row.memo_main?.trim()) return <button type="button" className="sales-detail-button sales-memo-preview"
+      aria-haspopup="dialog" aria-label={`Read memo for ${detailLabel}`} onClick={event => openDetails(event, row)}><span>{row.memo_main}</span></button>;
+    if (field === 'queue') return <div className="sales-queue-badges">
+      {row.changed && <span className="badge">Changed</span>}
+      {row.unknown && <span className="badge warning">Unknown</span>}
+      {row.conflict && <span className="badge warning">Blocked</span>}
+      {row.review && <span className="badge">Scheduling: {row.review.status}</span>}
+    </div>;
+    if (editable.includes(field)) return <EditCell key={`${row.row_id}-${field}-${revision}`} row={row} field={field} save={save} pending={pending} />;
+    return <span className="sales-cell-value" title={row[field] || undefined}>{row[field]?.trim() || '—'}</span>;
+  }
+
+  return <>
+    <div className="table-scroll sales-table-scroll" role="region" aria-label="Sales order lines" tabIndex={0}>
+      <table className="sales-table" style={{ minWidth: `${minWidth}rem` }}>
+        <caption className="sr-only">Sales order lines and proposed updates</caption>
+        <colgroup>{columns.map(([field, , width]) => <col key={field} style={{ width: `${width}rem` }} />)}</colgroup>
+        <thead><tr>{columns.map(([field, label]) => field === 'queue' ? <th key={field} scope="col">{label}</th> :
+          <SortHeading key={field} field={field} label={label} sort={sort} change={setSort} className={`field-${field}`} />)}</tr></thead>
+        <tbody>{rows.map(row => <tr key={row.row_id} className={row.changed ? 'changed-row' : ''}>
+          {columns.map(([field]) => <td key={field} className={`field-${field}`}>{renderCell(row, field)}</td>)}
+        </tr>)}</tbody>
+      </table>
+    </div>
+    {detail && <SalesLineDetails row={detail} close={() => setDetail(null)} />}
+  </>;
 }
 const monthLabel = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayLabel = new Intl.DateTimeFormat('en-US', { dateStyle: 'full', timeZone: 'UTC' });
@@ -198,6 +276,7 @@ export function SalesWorkbench() {
   const [data, setData] = useState(null), [error, setError] = useState(''), [message, setMessage] = useState('');
   const [customer, setCustomer] = useState(''), [state, setState] = useState('all'), [page, setPage] = useState(1);
   const [sort, setSort] = useState({ field: 'ship_date', direction: 'asc' }), [pending, setPending] = useState(false);
+  const [showAllColumns, setShowAllColumns] = useState(false);
   const [preview, setPreview] = useState(null), [plantScope, setPlantScope] = useState('');
   const resetDialog = useRef(null);
   const [movingShipment, setMovingShipment] = useState(false), [showToroCalendar, setShowToroCalendar] = useState(false);
@@ -293,12 +372,15 @@ export function SalesWorkbench() {
         <strong ref={shipmentFilterSummary} tabIndex={-1}>Shipment filter · {formatSalesDate(parseSalesDate(shipmentFilter.date))} · {shipmentFilter.plant} · {shipmentFilter.method}</strong>
         <button onClick={() => { setShipmentFilter(null); setPage(1); }}>Clear shipment filter</button>
       </div>}
-      <Pagination page={currentPage} setPage={setPage} total={rows.length} />
-      <div className="table-scroll"><table><caption className="sr-only">Sales order lines and proposed updates</caption><thead><tr><th scope="col">Queue</th>{Object.entries(fields).map(([field, label]) => <SortHeading key={field} field={field} label={label} sort={sort} change={setSort} />)}</tr></thead>
-        <tbody>{rows.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(row => <tr key={row.row_id} className={row.changed ? 'changed-row' : ''}>
-          <td>{row.changed && <span className="badge">Changed</span>}{row.unknown && <span className="badge warning">Unknown</span>}{row.conflict && <span className="badge warning">Blocked</span>}{row.review && <span className="badge">Scheduling: {row.review.status}</span>}</td>
-          {Object.keys(fields).map(field => <td key={field} className={`field-${field}`}>{editable.includes(field) ? <EditCell key={`${row.row_id}-${field}-${data.revision}`} row={row} field={field} save={save} pending={pending} /> : row[field] || '—'}</td>)}
-        </tr>)}</tbody></table></div>
+      <div className="sales-table-toolbar">
+        <label className="checkbox-label"><input type="checkbox" checked={showAllColumns} onChange={event => {
+          setShowAllColumns(event.target.checked);
+          if (!event.target.checked && extraSalesColumns.some(([field]) => field === sort.field)) setSort({ field: 'ship_date', direction: 'asc' });
+        }} />Show all columns</label>
+        <Pagination page={currentPage} setPage={setPage} total={rows.length} />
+      </div>
+      <SalesLineTable rows={rows.slice((currentPage - 1) * pageSize, currentPage * pageSize)} sort={sort} setSort={setSort}
+        save={save} pending={pending} revision={data.revision} showAllColumns={showAllColumns} />
       {rows.length === 0 && <p>No sales order lines match this queue. Import a sales snapshot in Snapshots &amp; imports if needed.</p>}
       <Pagination page={currentPage} setPage={setPage} total={rows.length} />
     </>}
@@ -310,7 +392,7 @@ function WindomReview({ preview, error, pending, close, apply }) {
   useEffect(() => { dialog.current.showModal(); }, []);
   return <dialog className="windom-review" ref={dialog} aria-labelledby="windom-review-title" onCancel={e => { e.preventDefault(); if (!pending) close(); }}>
     <h2 id="windom-review-title">{preview.name} preview</h2>
-    <p>Calculated {preview.calculationDate} (Chicago). {['plymouth', 'intimidator', 'juarez1029'].includes(preview.key) ? 'Next Friday UPS Ground shipment' : 'Next truck'}: {preview.nextShipment}. Weekdays only; holidays are not accounted for.</p>
+    <p>Calculated {preview.calculationDate} (Chicago). Next scheduled {preview.departureDay} departure {preview.nextShipment}. Transit uses business days and excludes weekends.</p>
     <p><strong>{preview.summary.orders} orders · {preview.summary.lines} lines · {preview.summary.truck} truck · {preview.summary.ups} UPS · {preview.summary.manual} manual Ship Via · {preview.summary.held} held</strong></p>
     {['exmark', 'tomah'].includes(preview.key) && <p>{preview.summary.unknown} item lines have unknown designations.</p>}
     <p>Apply keeps saved manual dates and designations and uses a saved Ship Via for the entire order. To resolve a hold, close the preview, save corrections in the queue, and run the plant preview again. Held orders stay blocked from export.</p>
@@ -364,20 +446,45 @@ async function loadDictionary(type) {
   return type === 'cost-rates' ? { label: 'Material cost rates', columns: ['Display Value', 'Normalized Key', 'Price / sqft', 'Dictionary status'], entries: result.rates.map(r => [r.displayValue, r.normalizedKey, r.pricePerSqFt, r.active]) } : result;
 }
 
+const shippingDayFields = [['transitDays', 'Transit days', 1], ['earlyDays', 'Early-arrival window', 0], ['upsDays', 'UPS fallback days', 1]];
+const shippingToggles = [['allowSameDay', 'Allow scheduled departure today'], ['shipOverdueToday', 'Ship overdue orders today']];
+function PlantShippingRow({ row, pending, save }) {
+  const [draft, setDraft] = useState(row);
+  const form = `shipping-rule-${row.key}`;
+  const change = (field, value) => setDraft(previous => ({ ...previous, [field]: value }));
+  const changed = ['day', ...shippingDayFields.map(([field]) => field), ...shippingToggles.map(([field]) => field)]
+    .some(field => draft[field] !== row[field]);
+  return <tr>
+    <th scope="row">{row.name}<span className="original">{row.mode} · {row.carrier}</span></th>
+    <td><select form={form} value={draft.day} aria-label={`${row.name} departure day`} disabled={pending} onChange={e => change('day', Number(e.target.value))}>
+      {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].map((day, index) => <option key={day} value={index + 1}>{day}</option>)}
+    </select></td>
+    {shippingDayFields.map(([field, label, minimum]) => <td key={field}>{row[field] === null ? <span className="original">N/A</span> :
+      <input form={form} type="number" min={minimum} max={60} required value={draft[field]} aria-label={`${row.name} ${label}`} disabled={pending}
+        onChange={e => change(field, e.target.value === '' ? '' : e.target.valueAsNumber)} />}</td>)}
+    {shippingToggles.map(([field, label]) => <td key={field}><input form={form} type="checkbox" checked={draft[field]} aria-label={`${row.name} ${label}`} disabled={pending}
+      onChange={e => change(field, e.target.checked)} /></td>)}
+    <td><form id={form} onSubmit={event => { event.preventDefault(); save(draft); }}>
+      <button disabled={pending || !changed} aria-label={`Save ${row.name} shipping rule`}>Save</button>
+    </form></td>
+  </tr>;
+}
+
 export function DictionaryWorkbench() {
-  const [types, setTypes] = useState([]), [type, setType] = useState('exmark'), [data, setData] = useState(null);
+  const [types, setTypes] = useState([]), [type, setType] = useState('exmark'), [loaded, setLoaded] = useState(null);
   const [search, setSearch] = useState(''), [sort, setSort] = useState({ field: 0, direction: 'asc' }), [page, setPage] = useState(1);
   const [values, setValues] = useState([]), [pending, setPending] = useState(false), [error, setError] = useState(''), [message, setMessage] = useState('');
   const [entryOpen, setEntryOpen] = useState(false), [replaceOpen, setReplaceOpen] = useState(false);
   const [originalPart, setOriginalPart] = useState(null);
+  const data = loaded?.type === type ? loaded.dictionary : null;
   const load = async () => {
     const [list, dictionary] = await Promise.all([api('/api/dictionaries'), loadDictionary(type)]);
-    setTypes(list); setData(dictionary);
+    setTypes(list); setLoaded({ type, dictionary });
   };
   useEffect(() => {
     let active = true;
-    setData(null); setValues([]); setOriginalPart(null); setSearch(''); setPage(1); setError(''); setMessage(''); setSort({ field: 0, direction: 'asc' }); setEntryOpen(false); setReplaceOpen(false);
-    Promise.all([api('/api/dictionaries'), loadDictionary(type)]).then(([list, dictionary]) => { if (active) { setTypes(list); setData(dictionary); } }).catch(e => { if (active) setError(e.message); });
+    setLoaded(null); setValues([]); setOriginalPart(null); setSearch(''); setPage(1); setError(''); setMessage(''); setSort({ field: 0, direction: 'asc' }); setEntryOpen(false); setReplaceOpen(false);
+    Promise.all([api('/api/dictionaries'), loadDictionary(type)]).then(([list, dictionary]) => { if (active) { setTypes(list); setLoaded({ type, dictionary }); } }).catch(e => { if (active) setError(e.message); });
     return () => { active = false; };
   }, [type]);
   useEffect(() => setPage(1), [search]);
@@ -387,6 +494,7 @@ export function DictionaryWorkbench() {
   }
   const costs = type === 'cost-rates';
   const bushHog = type === 'bush-hog';
+  const shipping = type === 'plant-shipping';
   const matchedParts = new Set(data?.matchedParts);
   const inventory = new Map(data?.inventory);
   const spec = types.find(t => t.type === type);
@@ -394,8 +502,8 @@ export function DictionaryWorkbench() {
   const currentPage = Math.min(page, Math.max(1, Math.ceil(rows.length / pageSize)));
   return <section aria-labelledby="dictionary-title">
     <h1 id="dictionary-title">Dictionary Workbench</h1>
-    <p>Manage designation, material, and color mappings, Bush Hog stocking levels, and material costs.</p>
-    {costs ? <p className="help">Cost keys come from unique normalized material dictionary values for Material, Overlay, Laminate, Premask, Selective Adhesive, and Liner. New prices are unset. Sync preserves prices and retains older keys.</p> : <p className="help">{bushHog ? 'On Hand comes from the latest loaded Parts Database snapshot. ✓ indicates a matched part, and a dash indicates an unavailable quantity.' : spec?.caseInsensitive ? `Keys match after trimming spaces and ignoring case. All fields are required.${type === 'material' ? ' Material changes automatically synchronize cost keys while preserving entered prices.' : ' Mappings standardize raw color tokens; the value skip retains the original token.'}` : 'Designation keys are case-sensitive. Changes apply on the next auto-designation run; existing proposals stay as saved.'}</p>}
+    <p>Manage plant shipping rules, designation, material, and color mappings, Bush Hog stocking levels, and material costs.</p>
+    {shipping ? <p className="help">These rules calculate Ship Date from Delivery Requested in the Sales Order Workbench, Toro Sales, and production planning. Days count Monday through Friday, including weekday holidays. The early-arrival window controls how many business days ahead of delivery a shipment may arrive. Truck and weekly UPS rules use the latest eligible departure. Cross-dock rules use the earliest departure within the window and warn if arrival will be late. After saving a change, rerun the affected plant preview and apply it to update previously scheduled orders.</p> : costs ? <p className="help">Cost keys come from unique normalized material dictionary values for Material, Overlay, Laminate, Premask, Selective Adhesive, and Liner. New prices are unset. Sync preserves prices and retains older keys.</p> : <p className="help">{bushHog ? 'On Hand comes from the latest loaded Parts Database snapshot. ✓ indicates a matched part, and a dash indicates an unavailable quantity.' : spec?.caseInsensitive ? `Keys match after trimming spaces and ignoring case. All fields are required.${type === 'material' ? ' Material changes automatically synchronize cost keys while preserving entered prices.' : ' Mappings standardize raw color tokens; the value skip retains the original token.'}` : 'Designation keys are case-sensitive. Changes apply on the next auto-designation run; existing proposals stay as saved.'}</p>}
     <div className="toolbar"><label>Dictionary<select value={type} disabled={pending} onChange={e => setType(e.target.value)}>
       <option value="exmark">Exmark line designation ({types.find(t => t.type === 'exmark')?.count ?? '…'})</option>
       <option value="tomah">Tomah line designation ({types.find(t => t.type === 'tomah')?.count ?? '…'})</option>
@@ -403,9 +511,10 @@ export function DictionaryWorkbench() {
       <option value="material">Toro materials ({types.find(t => t.type === 'material')?.count ?? '…'})</option>
       <option value="color">Colors ({types.find(t => t.type === 'color')?.count ?? '…'})</option>
       <option value="cost-rates">Cost rates</option>
-    </select></label><label>Search all entries<input value={search} onChange={e => setSearch(e.target.value)} /></label>
+      <option value="plant-shipping">Plant shipping rules</option>
+    </select></label>{shipping ? <button disabled={pending} onClick={() => run(() => Promise.resolve())}>Reload rules</button> : <><label>Search all entries<input value={search} onChange={e => setSearch(e.target.value)} /></label>
       <a className="button-link" href={`/api/dictionaries/${type}/export`} download>Download CSV</a>
-      {costs ? <button disabled={pending} onClick={() => run(async () => { const r = await post('/api/dictionaries/cost-rates/sync', {}); setMessage(`Synchronized ${r.rateCount} material cost keys. Entered prices were preserved.`); })}>Sync keys from dictionary</button> : <><button onClick={() => setReplaceOpen(!replaceOpen)}>{spec?.csvOnly ? 'Replace CSV' : 'Replace CSV/XLSX'}</button><button onClick={() => { setValues([]); setOriginalPart(null); setEntryOpen(!entryOpen || originalPart !== null); }}>Add or update</button></>}</div>
+      {costs ? <button disabled={pending} onClick={() => run(async () => { const r = await post('/api/dictionaries/cost-rates/sync', {}); setMessage(`Synchronized ${r.rateCount} material cost keys. Entered prices were preserved.`); })}>Sync keys from dictionary</button> : <><button onClick={() => setReplaceOpen(!replaceOpen)}>{spec?.csvOnly ? 'Replace CSV' : 'Replace CSV/XLSX'}</button><button onClick={() => { setValues([]); setOriginalPart(null); setEntryOpen(!entryOpen || originalPart !== null); }}>Add or update</button></>}</>}</div>
     {costs && data && <p>{data.entries.length} cost keys · {data.entries.filter(r => r[2] === null).length} prices not set</p>}
     {error && <p className="error" role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {replaceOpen && !costs && <form className="panel" onSubmit={e => {
@@ -418,7 +527,15 @@ export function DictionaryWorkbench() {
       <div className="toolbar">{data.columns.map((label, i) => <label key={label}>{label}<input required={i === 0 || spec?.requireAll} list={type === 'material' && i === 1 ? 'material-types' : undefined} value={values[i] ?? ''} onChange={e => setValues(v => { const next = [...v]; next[i] = e.target.value; return next; })} /></label>)}</div><button>Save entry</button></fieldset></form>}
     <datalist id="material-types">{['Material', 'Overlay', 'Laminate', 'Premask', 'Selective Adhesive', 'Liner'].map(v => <option key={v} value={v} />)}</datalist>
     {!data && !error && <p role="status">Loading dictionary…</p>}
-    {data && <><Pagination page={currentPage} setPage={setPage} total={rows.length} /><div className="table-scroll"><table><caption className="sr-only">{data.label} entries</caption><thead><tr>{data.columns.map((label, i) => <SortHeading key={label} field={i} label={label} sort={sort} change={setSort} />)}{bushHog && <th scope="col">On Hand</th>}{!costs && <th scope="col">Actions</th>}</tr></thead><tbody>
+    {data && shipping && <div className="table-scroll" role="region" aria-label="Plant shipping rules" tabIndex={0}><table className="plant-shipping-table">
+      <caption className="sr-only">Plant shipping rules by business day</caption>
+      <thead><tr>{['Plant', 'Departure day', ...shippingDayFields.map(([, label]) => label), ...shippingToggles.map(([, label]) => label), 'Actions'].map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+      <tbody>{data.rows.map(row => <PlantShippingRow key={`${row.key}-${row.version}`} row={row} pending={pending} save={draft => run(async () => {
+        await post('/api/dictionaries/plant-shipping/entry', draft);
+        setMessage(`Saved shipping rules for ${row.name}.`);
+      })} />)}</tbody>
+    </table></div>}
+    {data && !shipping && <><Pagination page={currentPage} setPage={setPage} total={rows.length} /><div className="table-scroll"><table><caption className="sr-only">{data.label} entries</caption><thead><tr>{data.columns.map((label, i) => <SortHeading key={label} field={i} label={label} sort={sort} change={setSort} />)}{bushHog && <th scope="col">On Hand</th>}{!costs && <th scope="col">Actions</th>}</tr></thead><tbody>
       {rows.slice((currentPage - 1) * pageSize, currentPage * pageSize).map(row => costs ? <CostRateRow key={row[1]} row={row} pending={pending} save={(normalizedKey, pricePerSqFt) => run(async () => { await post('/api/dictionaries/cost-rates/entry', { normalizedKey, pricePerSqFt }); setMessage(`Saved rate for ${row[0]}.`); })} /> : <tr key={row[0]}>{row.map((v, i) => <td key={i}>{v || '—'}{i === 0 && matchedParts.has(v) && <> <span role="img" aria-label="Matches Parts Database" title="Matches Parts Database">✓</span></>}</td>)}{bushHog && <td>{inventory.get(row[0]) ?? '—'}</td>}<td><button disabled={pending} onClick={() => { setValues([...row]); setOriginalPart(bushHog ? row[0] : null); setEntryOpen(true); }}>Edit</button></td></tr>)}
     </tbody></table></div>{!rows.length && <p>No dictionary entries match your search.</p>}<Pagination page={currentPage} setPage={setPage} total={rows.length} /></>}
     {['material', 'color', 'cost-rates'].includes(type) && <DictionaryPreview key={type} />}
