@@ -52,13 +52,19 @@ test('ship date aggregation and filtering move revenue across year boundaries wi
   db.exec("INSERT INTO items(item_id,item_name,upc_code,base_price) VALUES('1','Part A','A','2'); INSERT INTO toro_demand VALUES('A','1002','2027-01-01',10),('A','1002','2026-11-21',5),('A','9999','2027-01-01',3)");
   const now = new Date('2026-11-19T18:00:00Z');
   const result = readToroSales(db, { useShipDates: 'true' }, now);
-  assert.equal(result.daily[0].date, '2026-12-29');
-  assert.equal(result.totals.revenue, 20);
-  assert.equal(result.unscheduledQuantity, 8);
-  assert.equal(result.shippingIssues.length, 2);
+  assert.deepEqual(result.daily.map(row => [row.date, row.quantity]), [
+    ['2026-11-19', 5], ['2026-12-29', 10], ['2027-01-01', 3],
+  ]);
+  assert.equal(result.totals.revenue, 36);
+  assert.equal(result.unscheduledQuantity, 0);
+  assert.deepEqual(result.shippingIssues.map(issue => [issue.plant, issue.shipDate]), [
+    ['1002', '2026-11-19'], ['9999', '2027-01-01'],
+  ]);
   assert.equal(bucketSales(result.daily, 'yearly')[0].date, '2026');
   assert.equal(readToroSales(db, { useShipDates: 'true', start: '2026-12-29', end: '2026-12-29' }, now).totals.revenue, 20);
-  assert.equal(readToroSales(db, { useShipDates: 'true', start: '2027-01-01' }, now).totals.revenue, 0);
+  const afterNewYear = readToroSales(db, { useShipDates: 'true', start: '2027-01-01' }, now);
+  assert.equal(afterNewYear.totals.revenue, 6);
+  assert.deepEqual(afterNewYear.shippingIssues.map(issue => issue.plant), ['9999']);
   const delivery = readToroSales(db, {}, now);
   assert.equal(delivery.totals.quantity, 18);
   assert.ok(delivery.daily.some(r => r.date === '2027-01-01'));
@@ -135,6 +141,59 @@ test('sales endpoint supports empty data and rejects invalid date filters', asyn
   assert.equal((await fetch(`${url}?start=invalid`)).status, 400);
 });
 
+test('Large Units use a global per-item price list and reset exclusions for either new import', async t => {
+  const db = openDatabase(':memory:');
+  const server = createApp(db, { serveStatic: false }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => { server.close(); db.close(); });
+  db.exec(`INSERT INTO items(item_id,item_name,upc_code,base_price) VALUES
+      ('large','Large item','L','$10.25'),('edge','At cutoff','E','10'),
+      ('unknown','Unpriced','U','bad'),('other','Other plant','O','15');
+    INSERT INTO toro_demand VALUES ('L','1002','2099-01-08',2),('E','1002','2099-01-08',3),
+      ('U','1002','2099-01-08',1),('O','9999','2099-01-15',1);
+    INSERT INTO toro_import_status VALUES (1,'2026-12-01T12:00:00Z',4,4);
+    INSERT INTO sales_orders_status VALUES (1,'2026-12-01T13:00:00Z',2)`);
+  db.prepare(`INSERT INTO sales_orders (name,item,quantity,quantity_fulfilled_received,status,delivery_requested)
+    VALUES (?, 'Large item', '4', '0', 'Pending Fulfillment', '2099-01-08'),
+      (?, 'Large item', '4', '0', 'Pending Fulfillment', 'bad date')`).run(plants.windom.customer, plants.windom.customer);
+
+  const url = `http://127.0.0.1:${server.address().port}/api/toro-sales`;
+  const baseline = await (await fetch(`${url}?plant=1002`)).json();
+  assert.deepEqual(baseline.largeUnits.map(part => [part.itemId, part.sku, part.basePrice]), [
+    ['large', 'L', 10.25], ['other', 'O', 15],
+  ]);
+  assert.deepEqual(baseline.totals, { revenue: 91.5, quantity: 10, pricedQuantity: 9, unpricedQuantity: 1 });
+  const selection = { importedAt: baseline.importedAt, salesOrdersImportedAt: baseline.salesOrdersImportedAt, excludedItemIds: ['large'] };
+  async function report(filters, overrides) {
+    const response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...selection, ...overrides, filters }) });
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  const excluded = await report({ plant: '1002' });
+  assert.deepEqual(excluded.largeUnits, baseline.largeUnits);
+  assert.deepEqual(excluded.salesOrderIssues, baseline.salesOrderIssues);
+  assert.deepEqual(excluded.totals, { revenue: 30, quantity: 4, pricedQuantity: 3, unpricedQuantity: 1 });
+  assert.deepEqual(excluded.skus.map(part => part.sku), ['E', 'U']);
+  assert.equal(excluded.plants[0].revenue, 30);
+  const day = await report({ plant: '1002', start: '2099-01-08', end: '2099-01-08' });
+  assert.deepEqual(day.totals, excluded.totals);
+  assert.match(salesPeriodCsv(day.daily, false), /2099-01-08,30\.00,4,1$/);
+  const shipping = await report({ plant: '9999', useShipDates: 'true' }, { excludedItemIds: ['other'] });
+  assert.equal(shipping.totals.quantity, 0);
+  assert.match(shipping.shippingIssues[0].reason, /No shipping rule/);
+  assert.deepEqual((await report({ plant: '1002' }, { excludedItemIds: [] })).totals, baseline.totals);
+
+  db.exec("UPDATE sales_orders_status SET importedAt = '2026-12-02T13:00:00Z'");
+  const afterSalesUpload = await report({ plant: '1002' });
+  assert.deepEqual(afterSalesUpload.totals, baseline.totals);
+  assert.notEqual(afterSalesUpload.salesOrdersImportedAt, baseline.salesOrdersImportedAt);
+  db.exec("UPDATE toro_import_status SET importedAt = '2026-12-02T12:00:00Z'");
+  const afterForecastUpload = await report({ plant: '1002' }, { salesOrdersImportedAt: afterSalesUpload.salesOrdersImportedAt });
+  assert.deepEqual(afterForecastUpload.totals, baseline.totals);
+  assert.notEqual(afterForecastUpload.importedAt, baseline.importedAt);
+});
+
 test('open Toro orders join daily forecast and reconcile with drilldown and export', t => {
   const db = openDatabase(':memory:');
   t.after(() => db.close());
@@ -182,8 +241,16 @@ test('open Toro orders join daily forecast and reconcile with drilldown and expo
   assert.equal(readToroSales(db, { useShipDates: 'true', plant: '1002', start: '2027-01-01' }, now).totals.quantity, 0);
   add({ delivery: '2026-12-05', order: 'SO-WEEKEND' });
   const unshippable = readToroSales(db, { useShipDates: 'true', plant: '1002' }, now);
-  assert.equal(unshippable.unscheduledQuantity, 5);
-  assert.equal(unshippable.shippingIssues.find(issue => !issue.shipDate).deliveryDate, '2026-12-05');
+  assert.equal(unshippable.unscheduledQuantity, 0);
+  assert.equal(unshippable.shippingIssues.find(issue => issue.deliveryDate === '2026-12-05').shipDate, '2026-12-01');
+  assert.equal(unshippable.daily.find(row => row.date === '2026-12-01').quantity, 5);
+
+  add({ delivery: ' ', order: 'SO-SHIP-DATE' });
+  for (const useShipDates of ['false', 'true']) {
+    const fallback = readToroSales(db, { useShipDates, plant: '1002', start: '2027-03-01', end: '2027-03-01' }, now);
+    assert.deepEqual(fallback.daily.map(row => [row.date, row.quantity]), [['2027-03-01', 5]]);
+    assert.deepEqual(fallback.salesOrderIssues.map(issue => issue.order), ['SO-BAD-QTY']);
+  }
 });
 
 test('overdue orders and forecast roll into Chicago today on both date bases', t => {

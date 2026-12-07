@@ -1,3 +1,4 @@
+import express from 'express';
 import { forecastStatus } from './toro-database.js';
 import { windomPreview } from './windom.js';
 import { plants, plantShippingRules } from './plant-shipping.js';
@@ -25,7 +26,7 @@ export function forecastShipment(plantId, deliveryDate, today, { fallbackToJuare
 const key = value => String(value ?? '').trim().toUpperCase();
 const plantByCustomer = new Map(Object.entries(forecastPlants).map(([id, plantKey]) => [key(plants[plantKey].customer), id]));
 
-export function readToroSales(db, filters = {}, now = new Date()) {
+export function readToroSales(db, filters = {}, now = new Date(), selection) {
   const useShipDates = filters.useShipDates === 'true';
   const rules = useShipDates ? plantShippingRules(db) : undefined;
   const calculationDate = chicagoDate(now);
@@ -39,6 +40,9 @@ export function readToroSales(db, filters = {}, now = new Date()) {
   if (start && end && start > end) throw new Error('Start date must be on or before end date.');
   const indexes = [new Map(), new Map()];
   for (const item of db.prepare('SELECT item_id, item_name, upc_code, base_price FROM items').all()) {
+    const raw = item.base_price?.trim();
+    const price = raw && /^(?:\$\s*)?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw.replace(/[$,\s]/g, '')) : null;
+    item.basePrice = Number.isFinite(price) ? price : null;
     [item.upc_code, item.item_name].forEach((value, i) => {
       const normalized = key(value);
       if (normalized) indexes[i].set(normalized, [...(indexes[i].get(normalized) ?? []), item]);
@@ -49,10 +53,24 @@ export function readToroSales(db, filters = {}, now = new Date()) {
   const availablePlants = new Set(db.prepare('SELECT DISTINCT plant_id FROM toro_demand').all().map(row => row.plant_id));
   const salesOrdersImportedAt = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'sales_orders_status'").get()
     ? salesOrdersStatus(db).importedAt : null;
+  const { importedAt } = forecastStatus(db);
+  const excluded = new Set(selection?.importedAt === importedAt && selection?.salesOrdersImportedAt === salesOrdersImportedAt
+    ? selection.excludedItemIds : []);
+  const largeUnits = new Map();
+  function collectLargeUnit(matches, sku) {
+    const item = matches.length === 1 ? matches[0] : null;
+    if (item?.basePrice > 10 && !largeUnits.has(item.item_id)) {
+      largeUnits.set(item.item_id, { itemId: item.item_id, sku: item.upc_code?.trim() || sku,
+        itemName: item.item_name, basePrice: item.basePrice });
+    }
+  }
+  for (const { customer_part_number: sku } of db.prepare('SELECT DISTINCT customer_part_number FROM toro_demand ORDER BY customer_part_number').iterate()) {
+    collectLargeUnit(indexes[0].get(key(sku)) ?? indexes[1].get(key(sku)) ?? [], sku);
+  }
   const salesOrderIssues = [], salesRows = [];
   if (salesOrdersImportedAt) {
     const orders = db.prepare(`SELECT row_id, document_number, internal_id, line_id, name, status, item, upc_code,
-      quantity, quantity_fulfilled_received, delivery_requested FROM sales_orders ORDER BY row_id`);
+      quantity, quantity_fulfilled_received, delivery_requested, ship_date FROM sales_orders ORDER BY row_id`);
     for (const order of orders.iterate()) {
       const plantId = plantByCustomer.get(key(order.name));
       if (!plantId || /closed|cancelled|canceled|^billed$/i.test(order.status?.trim() ?? '')) continue;
@@ -60,20 +78,23 @@ export function readToroSales(db, filters = {}, now = new Date()) {
       const fulfilled = numberValue(order.quantity_fulfilled_received);
       const quantity = ordered !== null && fulfilled !== null && ordered >= 0 && fulfilled >= 0 ? ordered - fulfilled : null;
       if (quantity !== null && quantity <= 0) continue;
-      const delivery = parseSalesDate(order.delivery_requested?.trim());
+      const requested = order.delivery_requested?.trim();
+      const shipDate = requested ? null : parseSalesDate(order.ship_date?.trim());
+      const delivery = requested ? parseSalesDate(requested) : shipDate;
       const sku = order.upc_code?.trim() || order.item?.trim() || '';
       const matches = indexes[0].get(key(order.upc_code)) ?? indexes[1].get(key(order.item)) ?? [];
       const item = matches.length === 1 ? matches[0] : null;
       // A uniquely matched UPC lets orders imported by item name join the forecast SKU.
       const canonicalUpc = item?.upc_code?.trim();
       const part = canonicalUpc && indexes[0].get(key(canonicalUpc))?.length === 1 ? canonicalUpc : item?.item_name?.trim() || sku;
+      collectLargeUnit(matches, part);
       availablePlants.add(plantId);
       if (quantity === null || !delivery) {
         if (filters.plant && filters.plant !== plantId) continue;
         if (search && !`${part} ${item?.item_name ?? order.item ?? ''}`.toLowerCase().includes(search)) continue;
         const reasons = [];
         if (quantity === null) reasons.push('Invalid ordered or fulfilled quantity.');
-        if (!delivery) reasons.push('Missing or invalid Delivery Requested.');
+        if (!delivery) reasons.push(requested ? 'Invalid Delivery Requested.' : 'Delivery Requested is blank and Ship Date is missing or invalid.');
         salesOrderIssues.push({ rowId: order.row_id, order: order.document_number || order.internal_id || String(order.row_id),
           line: order.line_id, plant: plantId, sku: part, deliveryRequested: order.delivery_requested, reason: reasons.join(' ') });
         continue;
@@ -84,13 +105,12 @@ export function readToroSales(db, filters = {}, now = new Date()) {
       if (!bounds.end || date > bounds.end) bounds.end = date;
       if (filters.plant && filters.plant !== plantId) continue;
       salesRows.push({ customer_part_number: part, plant_id: plantId, forecast_date: deliveryDate,
-        quantity, matches, searchPart: order.item });
+        quantity, matches, searchPart: order.item, usesOrderShipDate: Boolean(shipDate) });
     }
   }
   const daily = new Map(), skus = new Map(), plants = new Map();
   const totals = { revenue: 0, quantity: 0, pricedQuantity: 0, unpricedQuantity: 0 };
   const shippingIssues = new Map(), shipmentCache = new Map();
-  let unscheduledQuantity = 0;
   const accumulate = (target, quantity, revenue, priced) => {
     target.quantity += quantity; target.revenue += revenue;
     target.pricedQuantity += priced ? quantity : 0; target.unpricedQuantity += priced ? 0 : quantity;
@@ -111,24 +131,22 @@ export function readToroSales(db, filters = {}, now = new Date()) {
     if (search && !`${sku} ${item?.item_name ?? row.searchPart ?? ''}`.toLowerCase().includes(search)) continue;
     const deliveryDate = row.forecast_date;
     let forecastDate = reportDate(deliveryDate);
-    if (useShipDates && deliveryDate >= calculationDate) {
+    if (useShipDates && !row.usesOrderShipDate && deliveryDate >= calculationDate) {
       const cacheKey = JSON.stringify([row.plant_id, deliveryDate]);
       if (!shipmentCache.has(cacheKey)) shipmentCache.set(cacheKey, forecastShipment(row.plant_id, deliveryDate, calculationDate, { rules }));
       const shipment = shipmentCache.get(cacheKey);
-      forecastDate = reportDate(shipment.date);
-      if (forecastDate && (start && forecastDate < start || end && forecastDate > end)) continue;
-      if (!forecastDate) unscheduledQuantity += row.quantity;
+      forecastDate = reportDate(shipment.date ?? (Object.hasOwn(forecastPlants, row.plant_id) ? calculationDate : deliveryDate));
+      if (start && forecastDate < start || end && forecastDate > end) continue;
       for (const reason of [...shipment.reasons, ...shipment.warnings]) {
         const issueKey = JSON.stringify([row.plant_id, deliveryDate, reason]);
         const issue = shippingIssues.get(issueKey) ?? { plant: row.plant_id, deliveryDate, shipDate: forecastDate, reason, quantity: 0 };
         issue.quantity += row.quantity; shippingIssues.set(issueKey, issue);
       }
-      if (!forecastDate) continue;
     }
     if (start && forecastDate < start || end && forecastDate > end) continue;
-    const raw = item?.base_price?.trim();
-    const price = raw && /^(?:\$\s*)?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw.replace(/[$,\s]/g, '')) : null;
-    const priced = price !== null && Number.isFinite(price);
+    const price = item?.basePrice ?? null;
+    if (price > 10 && excluded.has(item.item_id)) continue;
+    const priced = price !== null;
     const revenue = priced ? row.quantity * price : 0;
     const status = matches.length > 1 ? 'Ambiguous part match' : !item ? 'No matching part' : !priced ? 'Missing / invalid Base Price' : 'Priced';
     if (!daily.has(forecastDate)) daily.set(forecastDate, { date: forecastDate, ...blank() });
@@ -139,16 +157,27 @@ export function readToroSales(db, filters = {}, now = new Date()) {
   }
   const dates = [...daily.keys()].sort();
   return { bounds, range: { start: start ?? (useShipDates ? dates[0] : bounds.start) ?? null, end: end ?? (useShipDates ? dates.at(-1) : bounds.end) ?? null }, useShipDates, calculationDate,
-    shippingIssues: [...shippingIssues.values()], unscheduledQuantity, importedAt: forecastStatus(db).importedAt,
+    shippingIssues: [...shippingIssues.values()], unscheduledQuantity: 0, importedAt,
     salesOrdersImportedAt, salesOrderIssues, availablePlants: [...availablePlants].sort(),
+    largeUnits: [...largeUnits.values()].sort((a, b) => a.sku.localeCompare(b.sku) || a.itemId.localeCompare(b.itemId)),
     totals, daily: dates.map(date => daily.get(date)), skus: [...skus.values()].sort((a, b) => b.revenue - a.revenue || a.sku.localeCompare(b.sku)),
     plants: [...plants.values()].sort((a, b) => b.revenue - a.revenue) };
 }
 
 export function addToroSalesRoutes(app, db) {
-  app.get('/api/toro-sales', (req, res) => {
-    const filters = Object.fromEntries(['start', 'end', 'plant', 'search', 'useShipDates'].map(k => [k, typeof req.query[k] === 'string' ? req.query[k].trim() : '']));
-    try { res.json(readToroSales(db, filters)); }
+  const respond = (res, input, selection) => {
+    const filters = Object.fromEntries(['start', 'end', 'plant', 'search', 'useShipDates'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']));
+    try { res.json(readToroSales(db, filters, undefined, selection)); }
     catch (error) { if (/Choose valid|Start date/.test(error.message)) return res.status(400).json({ error: error.message }); throw error; }
+  };
+  app.get('/api/toro-sales', (req, res) => respond(res, req.query));
+  app.post('/api/toro-sales', express.json({ limit: '1mb' }), (req, res) => {
+    const { filters, excludedItemIds, importedAt, salesOrdersImportedAt } = req.body ?? {};
+    if (!filters || typeof filters !== 'object' || Array.isArray(filters) ||
+      !Array.isArray(excludedItemIds) || !excludedItemIds.every(id => typeof id === 'string') ||
+      ![importedAt, salesOrdersImportedAt].every(value => value === null || typeof value === 'string')) {
+      return res.status(400).json({ error: 'Invalid sales forecast filters or Large Units selection.' });
+    }
+    respond(res, filters, { excludedItemIds, importedAt, salesOrdersImportedAt });
   });
 }

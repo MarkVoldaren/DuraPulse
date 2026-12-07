@@ -195,6 +195,12 @@ input[type=checkbox] { width: 1rem; height: 1rem; accent-color: #719bc7; }
 .modal-backdrop { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.75); display: grid; place-items: center; padding: 1rem; }
 .modal { width: min(65rem, 100%); max-height: 85vh; overflow: auto; background: var(--panel-strong); }
 .modal::backdrop { background: rgba(0,0,0,.75); }
+.modal.large-units-dialog { width: min(46rem, calc(100% - 2rem)); padding: 1.25rem; border: 1px solid var(--line-strong); border-radius: .8rem; color: var(--foreground); }
+.large-units-heading { justify-content: space-between; }
+.large-unit-switch[type="checkbox"] { appearance: none; display: inline-flex; align-items: center; width: 2.65rem; height: 1.5rem; min-height: 0; padding: .15rem; border: 1px solid var(--muted); border-radius: 1rem; background: var(--panel-soft); vertical-align: middle; cursor: pointer; }
+.large-unit-switch::before { content: ''; width: 1.05rem; height: 1.05rem; border-radius: 50%; background: var(--foreground); }
+.large-unit-switch:checked { background: var(--accent); justify-content: flex-end; }
+.large-unit-switch:focus-visible { outline: 2px solid #b4d3ff; outline-offset: 3px; }
 .shipment-dialog { width: min(36rem, calc(100% - 1rem)); }
 .shipment-dialog fieldset { border: 0; margin: 0; min-width: 0; padding: 0; }
 .shipment-dialog select { width: 100%; }
