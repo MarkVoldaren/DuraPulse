@@ -29,7 +29,7 @@ function Snapshot({ summary }) {
 function ImportPanel({ kind }) {
   const forecast = kind === 'forecast';
   const path = forecast ? '/api/toro-forecast' : '/api/sales-orders';
-  const localWorkbook = /^(localhost|127\.0\.0\.1)$/.test(window.location.hostname) &&
+  const localWorkbook = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(window.location.hostname) &&
     window.location.protocol === 'http:';
   const passwordInput = useRef(null);
   const [summary, setSummary] = useState(null), [error, setError] = useState(''), [pending, setPending] = useState(false), [message, setMessage] = useState('');

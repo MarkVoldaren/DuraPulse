@@ -163,11 +163,11 @@ function toroShipmentCalendar(rows) {
     undatedLineCount,
   };
 }
-export function addWorkbenchRoutes(app, db, localOnly, clock) {
+export function addWorkbenchRoutes(app, db, writeAccess, clock) {
   createWorkbench(db);
   const fresh = (req, res, next) => req.body?.revision === revision(db) ? next() : res.status(409).json({ error: 'The sales snapshot changed. Reload the queue before making updates.' });
   const json = express.json({ limit: '64kb' });
-  app.post('/api/sales-orders/reset', localOnly, json, fresh, (req, res) => {
+  app.post('/api/sales-orders/reset', writeAccess, json, fresh, (req, res) => {
     db.exec('BEGIN IMMEDIATE');
     try {
       resetDrafts(db);
@@ -186,7 +186,7 @@ export function addWorkbenchRoutes(app, db, localOnly, clock) {
       toroShipmentCalendar: toroShipmentCalendar(data.rows),
       formatVersion: db.prepare('SELECT version FROM sales_format WHERE id=1').get().version, shipVia: shipViaOptions });
   });
-  app.post('/api/sales-orders/move-shipment', localOnly, json, (req, res) => {
+  app.post('/api/sales-orders/move-shipment', writeAccess, json, (req, res) => {
     const { customer, sourceDate, destinationDate, token } = req.body ?? {};
     const source = typeof sourceDate === 'string' && parseSalesDate(sourceDate);
     const destination = typeof destinationDate === 'string' && parseSalesDate(destinationDate);
@@ -216,7 +216,7 @@ export function addWorkbenchRoutes(app, db, localOnly, clock) {
       throw error;
     }
   });
-  app.post('/api/sales-orders/draft', localOnly, json, fresh, (req, res) => {
+  app.post('/api/sales-orders/draft', writeAccess, json, fresh, (req, res) => {
     const { rowId, field, value } = req.body;
     if (field === 'ship_date' && value !== null && !parseSalesDate(value)) return res.status(400).json({ error: 'Enter a valid Ship Date.' });
     if (field === 'ship_via' && value !== null && !shipViaOptions.includes(value)) return res.status(400).json({ error: 'Choose a Ship Via option from the approved list.' });
@@ -229,7 +229,7 @@ export function addWorkbenchRoutes(app, db, localOnly, clock) {
     } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); throw e; }
     res.json({ saved: true });
   });
-  app.post('/api/sales-orders/auto-designate', localOnly, json, fresh, (req, res) => {
+  app.post('/api/sales-orders/auto-designate', writeAccess, json, fresh, (req, res) => {
     const { customer = '', state = 'all' } = req.body;
     if (typeof customer !== 'string' || !['all', 'changed', 'unknown', 'conflict'].includes(state)) return res.status(400).json({ error: 'Invalid queue filter.' });
     const rows = filterRows(queueData(db).rows, customer, state);
@@ -266,5 +266,5 @@ export function addWorkbenchRoutes(app, db, localOnly, clock) {
     res.attachment(`sales-order-updates-${stamp()}.zip`).type('application/zip').send(buffer);
   });
   for (const name of ['headers', 'lines', 'approvals']) app.get(`/api/sales-orders/export/${name}`, (req, res) => res.attachment(`sales-order-${name}-${stamp()}.csv`).type('text/csv; charset=utf-8').send(exportFiles()[name]));
-  addWindomRoutes(app, db, localOnly, { revision, queueData, saveDraft, designate }, clock);
+  addWindomRoutes(app, db, writeAccess, { revision, queueData, saveDraft, designate }, clock);
 }

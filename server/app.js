@@ -23,13 +23,13 @@ const upload = multer({
 function isLocalRequest(req) {
   const host = req.get('host');
   const origin = req.get('origin');
-  return /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i.test(host ?? '') &&
+  return /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host ?? '') &&
     (!origin || origin === `http://${host}`);
 }
 
 function localOnly(req, res, next) {
   if (!isLocalRequest(req)) {
-    return res.status(403).json({ error: 'Open the upload page on localhost to replace the database.' });
+    return res.status(403).json({ error: 'Open DuraPulse on localhost to perform this action.' });
   }
   next();
 }
@@ -79,9 +79,9 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
   addForecastRoutes(app, db, isLocalRequest);
   addHistoryRoutes(app, db, writeAccess);
   addToroSalesRoutes(app, db);
-  addSalesOrdersRoutes(app, db, localOnly, salesClock, writeAccess);
-  addPlantShippingRoutes(app, db, localOnly);
-  addDictionaryRoutes(app, db, localOnly);
+  addSalesOrdersRoutes(app, db, writeAccess, salesClock);
+  addPlantShippingRoutes(app, db, writeAccess);
+  addDictionaryRoutes(app, db, writeAccess);
   addQueueRoutes(app, db, writeAccess, queueClock, abcClock);
   addAbcRoutes(app, db, writeAccess, abcClock);
   app.get('/api/exports/toro-forecast-16-week', (req, res) => {

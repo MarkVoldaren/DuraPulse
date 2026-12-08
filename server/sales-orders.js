@@ -36,7 +36,7 @@ export function salesOrdersStatus(db) {
     ?? { importedAt: null, rowCount: 0 };
 }
 
-export function addSalesOrdersRoutes(app, db, localOnly, clock, salesImportAccess = localOnly) {
+export function addSalesOrdersRoutes(app, db, writeAccess, clock) {
   const columns = Object.keys(salesOrders.columns);
   db.exec(`CREATE TABLE IF NOT EXISTS sales_orders (
     row_id INTEGER PRIMARY KEY, ${columns.map(column => `${column} TEXT`).join(', ')}
@@ -48,10 +48,10 @@ export function addSalesOrdersRoutes(app, db, localOnly, clock, salesImportAcces
   for (const column of columns) if (!existing.has(column)) db.exec(`ALTER TABLE sales_orders ADD COLUMN ${column} TEXT`);
   db.exec(`CREATE TABLE IF NOT EXISTS sales_format (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL) STRICT`);
   db.prepare('INSERT OR IGNORE INTO sales_format VALUES (1, 0)').run();
-  addWorkbenchRoutes(app, db, localOnly, clock);
+  addWorkbenchRoutes(app, db, writeAccess, clock);
 
   app.get('/api/sales-orders', (req, res) => res.json(salesOrdersStatus(db)));
-  app.post('/api/sales-orders/import', salesImportAccess, (req, res, next) => {
+  app.post('/api/sales-orders/import', writeAccess, (req, res, next) => {
     if (!req.is('multipart/form-data')) {
       return res.status(400).json({ error: 'Upload one sales orders CSV as multipart form data.' });
     }

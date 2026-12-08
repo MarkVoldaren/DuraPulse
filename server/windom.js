@@ -84,7 +84,7 @@ export function windomPreview(rows, todayString, designate, plant = plants.windo
       truck: orders.filter(o => !o.held && o.method === 'Truck').length, ups: orders.filter(o => !o.held && o.method === 'UPS').length } };
 }
 
-export function addWindomRoutes(app, db, localOnly, helpers, clock = () => new Date()) {
+export function addWindomRoutes(app, db, writeAccess, helpers, clock = () => new Date()) {
   for (const [key, plant] of Object.entries(plants)) {
     const entries = () => key === 'exmark' || key === 'tomah' ? dictionaryEntries(db, key) : [];
     const secret = randomBytes(32);
@@ -99,13 +99,13 @@ export function addWindomRoutes(app, db, localOnly, helpers, clock = () => new D
     };
     const previewFor = (date, rule) => windomPreview(helpers.queueData(db).rows, date, helpers.designate, plant,
       { [key]: new Map(entries().map(row => [row[0], row])) }, rule);
-    app.post(`/api/sales-orders/${key}/preview`, localOnly, express.json(), requireFormat, (req, res) => {
+    app.post(`/api/sales-orders/${key}/preview`, writeAccess, express.json(), requireFormat, (req, res) => {
       const date = chicagoDate(clock());
       const rule = plantShippingRules(db)[key];
       const preview = previewFor(date, rule);
       res.json({ ...preview, token: token({ state: state(rule), date }) });
     });
-    app.post(`/api/sales-orders/${key}/apply`, localOnly, express.json(), requireFormat, (req, res) => {
+    app.post(`/api/sales-orders/${key}/apply`, writeAccess, express.json(), requireFormat, (req, res) => {
       let payload;
       try {
         const [encoded, signed, extra] = (req.body.token ?? '').split('.');

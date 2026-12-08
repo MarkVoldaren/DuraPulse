@@ -97,9 +97,9 @@ export function createDictionaries(db) {
   syncCostRates(db);
 }
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 0 } }).single('dictionary');
-export function addDictionaryRoutes(app, db, localOnly) {
+export function addDictionaryRoutes(app, db, writeAccess) {
   createDictionaries(db);
-  app.post('/api/dictionaries/preview', localOnly, express.json({ limit: '64kb' }), (req, res) => {
+  app.post('/api/dictionaries/preview', writeAccess, express.json({ limit: '64kb' }), (req, res) => {
     const { colors = '', components = [] } = req.body ?? {};
     if (typeof colors !== 'string' || !Array.isArray(components) || components.length > 100 || components.some(v => typeof v !== 'string')) return res.status(400).json({ error: 'Provide color text and up to 100 component names.' });
     res.json({ colors: normalizeColors(colors, dictionaryEntries(db, 'color')),
@@ -110,12 +110,12 @@ export function addDictionaryRoutes(app, db, localOnly) {
     ['Display Value', 'Normalized Key', 'Price / sqft', 'Active'],
     ...materialCostRates(db).map(r => [r.displayValue, r.normalizedKey, r.pricePerSqFt, r.active ? 'Yes' : 'No']),
   ])));
-  app.post('/api/dictionaries/cost-rates/sync', localOnly, (req, res) => {
+  app.post('/api/dictionaries/cost-rates/sync', writeAccess, (req, res) => {
     db.exec('BEGIN IMMEDIATE');
     try { const result = syncCostRates(db); db.exec('COMMIT'); res.json(result); }
     catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); throw e; }
   });
-  app.post('/api/dictionaries/cost-rates/entry', localOnly, express.json({ limit: '64kb' }), (req, res) => {
+  app.post('/api/dictionaries/cost-rates/entry', writeAccess, express.json({ limit: '64kb' }), (req, res) => {
     const { normalizedKey, pricePerSqFt } = req.body ?? {};
     if (typeof normalizedKey !== 'string' || typeof pricePerSqFt !== 'number' || !Number.isFinite(pricePerSqFt) || pricePerSqFt < 0) return res.status(400).json({ error: 'Enter a finite price per square foot of 0 or greater. Blank rates remain unset until a price is entered.' });
     const result = db.prepare('UPDATE material_cost_rates SET price_per_sq_ft = ?, updated_at = ? WHERE normalized_key = ?').run(pricePerSqFt, new Date().toISOString(), canonical(normalizedKey));
@@ -147,7 +147,7 @@ export function addDictionaryRoutes(app, db, localOnly) {
     }
     res.attachment(`${type}-dictionary.csv`).send(csv([columns, ...entries]));
   });
-  app.post('/api/dictionaries/:type/entry', localOnly, express.json({ limit: '64kb' }), (req, res) => {
+  app.post('/api/dictionaries/:type/entry', writeAccess, express.json({ limit: '64kb' }), (req, res) => {
     if (!Array.isArray(req.body?.values) || req.body.values.some(v => typeof v !== 'string')) return res.status(400).json({ error: 'Expected text values.' });
     let row;
     try { row = normalizeEntries(req.params.type, [req.body.values]).entries[0]; } catch (e) { return res.status(400).json({ error: e.message }); }
@@ -171,7 +171,7 @@ export function addDictionaryRoutes(app, db, localOnly) {
     } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); throw e; }
     res.json({ saved: true });
   });
-  app.post('/api/dictionaries/:type/import', localOnly, (req, res, next) => upload(req, res, e => e ? res.status(e.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'Upload one dictionary file, up to 25 MiB.' }) : next()), async (req, res) => {
+  app.post('/api/dictionaries/:type/import', writeAccess, (req, res, next) => upload(req, res, e => e ? res.status(e.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: 'Upload one dictionary file, up to 25 MiB.' }) : next()), async (req, res) => {
     let rows;
     try {
       if (!req.file) throw new Error('Select a CSV or XLSX dictionary.');

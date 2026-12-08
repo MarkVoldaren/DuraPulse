@@ -38,14 +38,14 @@ export function plantShippingRules(db) {
   }));
 }
 
-export function addPlantShippingRoutes(app, db, localOnly) {
+export function addPlantShippingRoutes(app, db, writeAccess) {
   const path = '/api/dictionaries/plant-shipping';
   app.get(path, (req, res) => {
     const rules = plantShippingRules(db);
     res.json({ rows: Object.entries(plants).map(([key, plant]) => ({ key, name: plant.name, carrier: plant.carrier,
       mode: plant.crossDock ? 'Cross-dock' : plant.groundOnly ? 'Weekly UPS Ground' : 'Truck with UPS fallback', ...rules[key] })) });
   });
-  app.post(`${path}/entry`, localOnly, express.json({ limit: '8kb' }), (req, res) => {
+  app.post(`${path}/entry`, writeAccess, express.json({ limit: '8kb' }), (req, res) => {
     const { key, version, day, transitDays, earlyDays, upsDays, allowSameDay, shipOverdueToday } = req.body ?? {};
     if (typeof key !== 'string' || !Object.hasOwn(plants, key)) return res.status(404).json({ error: 'Unknown plant.' });
     const plant = plants[key];

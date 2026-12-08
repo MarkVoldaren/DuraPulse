@@ -5,7 +5,7 @@ import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/database.js';
 import { salesOrders } from '../server/sales-orders.js';
 
-test('hosted sales order uploads require a session and the site origin', async t => {
+test('hosted sales order uploads and Workbench actions require a session and the site origin', async t => {
   const db = openDatabase(':memory:');
   const app = createApp(db, { siteAccess: { password: 'test-password', sessionKey: 'test-key' } });
   const server = app.listen(0, '127.0.0.1');
@@ -32,6 +32,24 @@ test('hosted sales order uploads require a session and the site origin', async t
   const result = await upload({ cookie, origin: `https://${host}` });
   assert.equal(result.status, 200);
   assert.equal((await result.json()).rowCount, 1);
+
+  const readQueue = async () => (await fetch(`${base}/api/sales-orders/queue`, { headers: { cookie } })).json();
+  const queue = await readQueue();
+  const draft = { revision: queue.revision, rowId: queue.rows[0].row_id, field: 'ship_date', value: '11/4/2026' };
+  const post = (path, body, headers) => fetch(`${base}/api/sales-orders/${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const siteHeaders = { cookie, origin: `https://${host}` };
+  assert.equal((await post('draft', draft, { origin: siteHeaders.origin })).status, 401);
+  assert.equal((await post('draft', draft, { cookie, origin: 'https://example.org' })).status, 403);
+  assert.equal((await post('draft', draft, { cookie })).status, 403);
+  assert.deepEqual((await readQueue()).rows[0].proposed, {});
+  assert.equal((await post('draft', draft, siteHeaders)).status, 200);
+  const updated = await readQueue();
+  assert.equal(updated.rows[0].proposed.ship_date, '11/4/2026');
+  assert.equal((await post('windom/preview', { revision: updated.revision }, siteHeaders)).status, 200);
+  assert.equal((await post('reset', { revision: updated.revision }, siteHeaders)).status, 200);
+  assert.deepEqual((await readQueue()).rows[0].proposed, {});
 });
 
 test('sales orders preserve all fields and duplicates, replace independently, and roll back failures', async t => {
