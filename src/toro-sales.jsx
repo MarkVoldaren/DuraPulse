@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { bucketSales, forecastWeekRange, salesForecastRange, salesPeriodCsv } from '../shared/toro-sales.js';
 import { chicagoDate, parseSalesDate } from '../shared/sales-dates.js';
+import { toroPlantName } from '../shared/sales-customers.js';
 
 const money = v => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(v);
 const num = v => new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(v);
@@ -9,6 +10,11 @@ const compact = v => new Intl.NumberFormat('en-US', { notation: 'compact', maxim
 const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const fullDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const month = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
+
+function plantLabel(code) {
+  const name = toroPlantName(code);
+  return name ? `${name} (${code})` : `Plant ${code}`;
+}
 
 const largeUnitsStorageKey = 'toro-sales-large-units';
 
@@ -122,7 +128,7 @@ function SalesOrderReview({ issues }) {
     <p className="help">These open lines need a valid date or quantity. When Delivery Requested is blank, the dashboard uses Ship Date. The review covers all dates.</p>
     <div className="table-scroll"><table>
       <thead><tr><th>Order</th><th>Line</th><th>Plant</th><th>SKU</th><th>Delivery Requested</th><th>Issue</th></tr></thead>
-      <tbody>{issues.map(issue => <tr key={issue.rowId}><td>{issue.order}</td><td>{issue.line || '—'}</td><td>{issue.plant}</td><td>{issue.sku || '—'}</td><td>{issue.deliveryRequested || '—'}</td><td>{issue.reason}</td></tr>)}</tbody>
+      <tbody>{issues.map(issue => <tr key={issue.rowId}><td>{issue.order}</td><td>{issue.line || '—'}</td><td>{plantLabel(issue.plant)}</td><td>{issue.sku || '—'}</td><td>{issue.deliveryRequested || '—'}</td><td>{issue.reason}</td></tr>)}</tbody>
     </table></div>
   </details>;
 }
@@ -216,13 +222,14 @@ function PlantForecast({ plants, metric, total }) {
     <p className="help">Share of {currency ? 'forecast revenue' : 'total demand units'}</p>
     {ranked.length ? <div className="forecast-bars">{ranked.map(plant => {
       const share = 100 * plant[metric] / total;
+      const label = plantLabel(plant.plant);
       return <div key={plant.plant}>
         <div className="forecast-bar-label">
-          <span>Plant {plant.plant}</span>
+          <span>{label}</span>
           <span>{format(plant[metric])} <strong>{num(share)}%</strong></span>
         </div>
         <div className="forecast-bar-track">
-          <ForecastSourceBar row={plant} metric={metric} scale={total} label={`Plant ${plant.plant}`} orientation="horizontal" />
+          <ForecastSourceBar row={plant} metric={metric} scale={total} label={label} orientation="horizontal" />
         </div>
       </div>;
     })}</div> : <p>No {currency ? 'priced demand' : 'demand'} in this period.</p>}
@@ -341,7 +348,7 @@ export function ToroSalesDashboard({ selection, setSelection }) {
         <summary>Shipping review ({num(data.shippingIssues.length)})</summary>
         <p className="help">Plants without a shipping rule use the delivery date. If a rule cannot meet the requested date, the dashboard uses today.</p>
         <div className="table-scroll"><table><thead><tr><th>Plant</th><th>Delivery date</th><th>Ship date</th><th>Units</th><th>Review / warning</th></tr></thead>
-          <tbody>{data.shippingIssues.map(issue => <tr key={`${issue.plant}-${issue.deliveryDate}-${issue.reason}`}><td>{issue.plant}</td><td>{issue.deliveryDate}</td><td>{issue.shipDate}</td><td>{num(issue.quantity)}</td><td>{issue.reason}</td></tr>)}</tbody>
+          <tbody>{data.shippingIssues.map(issue => <tr key={`${issue.plant}-${issue.deliveryDate}-${issue.reason}`}><td>{plantLabel(issue.plant)}</td><td>{issue.deliveryDate}</td><td>{issue.shipDate}</td><td>{num(issue.quantity)}</td><td>{issue.reason}</td></tr>)}</tbody>
         </table></div>
       </details>}
       <p className="help forecast-note">Revenue combines Toro Daily Forecast and outstanding sales orders. Units without pricing are excluded from revenue. Past demand rolls into today (Chicago).</p>

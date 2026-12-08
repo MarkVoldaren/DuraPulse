@@ -9,6 +9,8 @@ const toroPlants = new Map([
   ['1035', 'Juarez Plant 3'],
 ]);
 
+export const toroPlantName = code => toroPlants.get(code);
+
 export function toroShipmentCustomer(value) {
   const name = value?.trim() ?? '';
   if (toroPlants.has(name)) return { name, plant: toroPlants.get(name) };
