@@ -9,7 +9,49 @@ import { createForecastSchema } from '../server/toro-database.js';
 import { forecastShipment, readToroSales } from '../server/toro-sales.js';
 import { bucketSales, forecastWeekRange, mondaysInMonth, salesForecastRange, salesPeriodCsv } from '../shared/toro-sales.js';
 import { createApp } from '../server/app.js';
+import { replaceDictionary } from '../server/dictionaries.js';
 import { plants } from '../server/windom.js';
+
+test('construction revenue ranks the top ten mapped BOM stacks and honors outsourced Art Memo', t => {
+  const db = openDatabase(':memory:');
+  t.after(() => db.close());
+  createApp(db, { serveStatic: false });
+  const entries = [['FilmRaw', 'Material', 'V800'], ['FilmAlias', 'Material', 'v800'], ['LamRaw', 'Laminate', '467MP']];
+  db.exec(`INSERT INTO items(item_id,item_name,upc_code,base_price,art_memo,outsourced) VALUES
+      ('1','Ready','A','20',NULL,'Yes'), ('2','Same stack','B','5',NULL,NULL),
+      ('3','Vendor part','C','50','Send to vendor - outsourced',NULL),
+      ('4','Ambiguous','D','10',NULL,NULL);
+    INSERT INTO bom_connectors(item_id,bom_id,master_default) VALUES
+      ('1','ready','Yes'), ('2','same','Yes'), ('3','vendor','Yes'), ('4','one','No'), ('4','two','No');
+    INSERT INTO bom_components(bom_id,revision_id,component_id,component_name) VALUES
+      ('ready','r1','film','FilmRaw'), ('ready','r1','lam','LamRaw'),
+      ('same','r1','film','FilmAlias'), ('same','r1','lam','LamRaw'), ('vendor','r1','film','FilmRaw');
+    INSERT INTO toro_demand VALUES ('A','1002','2027-01-04',3), ('B','1002','2027-01-04',2),
+      ('C','1002','2027-01-04',1), ('D','1002','2027-01-04',100);
+    INSERT INTO sales_orders_status VALUES (1,'2026-12-01T12:00:00Z',1)`);
+  db.prepare(`INSERT INTO sales_orders (name,item,upc_code,quantity,quantity_fulfilled_received,status,delivery_requested)
+    VALUES (?, 'Ready', 'A', '2', '1', 'Pending Fulfillment', '1/4/2027')`).run(plants.windom.customer);
+  const item = db.prepare('INSERT INTO items(item_id,item_name,upc_code,base_price) VALUES (?,?,?,?)');
+  const bom = db.prepare('INSERT INTO bom_connectors(item_id,bom_id) VALUES (?,?)');
+  const component = db.prepare("INSERT INTO bom_components(bom_id,revision_id,component_id,component_name) VALUES (?,'r1','film',?)");
+  const demand = db.prepare("INSERT INTO toro_demand VALUES (?,'1002','2027-01-04',?)");
+  for (let rank = 1; rank <= 10; rank++) {
+    const code = `film-${rank}`;
+    entries.push([code, 'Material', `Film ${rank}`]);
+    item.run(code, code, code, '1');
+    bom.run(code, code);
+    component.run(code, code);
+    demand.run(code, rank);
+  }
+  replaceDictionary(db, 'material', entries);
+  const result = readToroSales(db, {}, new Date('2026-12-01T18:00:00Z'));
+  assert.equal(result.constructions.length, 10);
+  assert.deepEqual(result.constructions.map(row => [row.label, row.revenue, row.orderRevenue]), [
+    ['V800 | Laminate: 467MP', 90, 20], ['OUTSOURCED', 50, 0],
+    ...[10, 9, 8, 7, 6, 5, 4, 3].map(rank => [`Film ${rank}`, rank, 0])
+  ]);
+  assert.equal(result.totals.revenue, 1195);
+});
 
 test('monthly targets count all Mondays, including when only part of a month is visible', () => {
   assert.equal(mondaysInMonth('2027-01'), 4);
@@ -53,7 +95,7 @@ test('monthly revenue targets persist across restarts and can be updated or remo
   });
 });
 
-test('executive forecast horizons include partial current weeks and all months in the selected year', () => {
+test('executive forecast horizons include partial weeks and a rolling year of twelve or thirteen months', () => {
   const today = '2026-12-08';
   const four = salesForecastRange(today, '4');
   const twelve = salesForecastRange(today, '12');
@@ -62,13 +104,18 @@ test('executive forecast horizons include partial current weeks and all months i
   assert.equal(bucketSales([], 'weekly', four).length, 4);
   assert.equal(bucketSales([], 'weekly', twelve).length, 12);
 
-  const year = salesForecastRange(today, 'year', '2027');
-  assert.deepEqual(year, { start: '2027-01-01', end: '2027-12-31' });
+  const year = salesForecastRange(today, 'year');
+  assert.deepEqual(year, { start: today, end: '2027-12-07' });
   const months = bucketSales([{ date: '2027-06-02', revenue: 40, quantity: 2, unpricedQuantity: 0 }], 'monthly', year);
-  assert.equal(months.length, 12);
-  assert.equal(months[0].date, '2027-01');
-  assert.equal(months[5].revenue, 40);
+  assert.equal(months.length, 13);
+  assert.equal(months[0].date, '2026-12');
+  assert.equal(months[6].revenue, 40);
   assert.equal(months.at(-1).date, '2027-12');
+
+  const monthStart = salesForecastRange('2026-12-01', 'year');
+  assert.deepEqual(monthStart, { start: '2026-12-01', end: '2027-11-30' });
+  assert.equal(bucketSales([], 'monthly', monthStart).length, 12);
+  assert.deepEqual(salesForecastRange('2028-02-29', 'year'), { start: '2028-02-29', end: '2029-02-28' });
 });
 
 test('weekly drilldown preserves partial-week filters and the selected date basis', t => {

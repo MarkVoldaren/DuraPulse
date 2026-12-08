@@ -31,8 +31,6 @@
 .forecast-controls, .forecast-panel-heading, .forecast-segment { display: flex; align-items: center; flex-wrap: wrap; gap: .55rem; }
 .forecast-controls { gap: 1rem; }
 .forecast-controls label { margin: 0; }
-.forecast-year { display: flex; align-items: center; gap: .5rem; }
-.forecast-year select { margin: 0; }
 .forecast-panel-heading { justify-content: space-between; }
 .forecast-panel-heading :is(h2, p) { margin: 0; }
 .forecast-segment button { padding: .4rem .8rem; border-radius: .5rem; background: var(--panel-soft); box-shadow: none; }
@@ -75,6 +73,7 @@
 .forecast-target-dialog { color: var(--foreground); }
 .forecast-bars { display: grid; gap: .8rem; margin-top: 1rem; }
 .forecast-bar-label { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; margin-bottom: .25rem; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.forecast-bar-label > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .forecast-bar-label > span:last-child { text-align: right; color: var(--muted); }
 .forecast-bar-label strong { display: inline-block; min-width: 4.6em; color: var(--foreground); }
 .forecast-bar-track { height: .5rem; background: #233043; border-radius: 1rem; overflow: hidden; }

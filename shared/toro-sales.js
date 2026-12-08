@@ -9,9 +9,12 @@ export function mondaysInMonth(month) {
   return Math.ceil(((next - first) / 86_400_000 - firstMonday) / 7);
 }
 
-export function salesForecastRange(today, horizon, year = today.slice(0, 4)) {
-  if (horizon === 'year') return { start: `${year}-01-01`, end: `${year}-12-31` };
+export function salesForecastRange(today, horizon) {
   const date = parseSalesDate(today);
+  if (horizon === 'year') {
+    date.setUTCFullYear(date.getUTCFullYear() + 1);
+    return { start: today, end: isoDate(addDays(date, -1)) };
+  }
   const dayOfWeek = (date.getUTCDay() + 6) % 7;
   return { start: today, end: isoDate(addDays(date, Number(horizon) * 7 - dayOfWeek - 1)) };
 }

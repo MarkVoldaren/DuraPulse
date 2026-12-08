@@ -9,7 +9,7 @@ const axisNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximum
 const compact = v => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
 const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
 const fullDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-const month = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
+const month = new Intl.DateTimeFormat('en-US', { month: 'short', year: '2-digit', timeZone: 'UTC' });
 const monthHeading = new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const monthDay = new Intl.DateTimeFormat('en-US', { day: 'numeric', timeZone: 'UTC' });
 const targetsPath = '/api/toro-sales/targets';
@@ -306,33 +306,28 @@ function ForecastTrend({ rows, period, metric, setMetric, targets }) {
   </section>;
 }
 
-function PlantForecast({ plants, metric, total }) {
-  const currency = metric === 'revenue';
-  const title = currency ? 'Revenue by plant' : 'Demand units by plant';
-  const format = currency ? money : num;
-  const ranked = plants.filter(plant => plant[metric] > 0).sort((a, b) => b[metric] - a[metric]);
-  return <section className={`forecast-plant-chart forecast-plant-${metric}`} aria-label={title}>
+function RevenueBreakdown({ title, subtitle, rows, total, emptyMessage = 'No priced demand in this period.' }) {
+  const ranked = rows.filter(row => row.revenue > 0);
+  return <section aria-label={title}>
     <h2>{title}</h2>
-    <p className="help">Share of {currency ? 'forecast revenue' : 'total demand units'}</p>
-    {ranked.length ? <div className="forecast-bars">{ranked.map(plant => {
-      const share = 100 * plant[metric] / total;
-      const label = plantLabel(plant.plant);
-      return <div key={plant.plant}>
+    <p className="help">{subtitle}</p>
+    {ranked.length ? <div className="forecast-bars">{ranked.map(row => {
+      const share = 100 * row.revenue / total;
+      return <div key={row.id}>
         <div className="forecast-bar-label">
-          <span>{label}</span>
-          <span>{format(plant[metric])} <strong>{num(share)}%</strong></span>
+          <span>{row.label}</span>
+          <span>{money(row.revenue)} <strong>{num(share)}%</strong></span>
         </div>
         <div className="forecast-bar-track">
-          <ForecastSourceBar row={plant} metric={metric} scale={total} label={label} orientation="horizontal" />
+          <ForecastSourceBar row={row} metric="revenue" scale={total} label={row.label} orientation="horizontal" />
         </div>
       </div>;
-    })}</div> : <p>No {currency ? 'priced demand' : 'demand'} in this period.</p>}
+    })}</div> : <p>{emptyMessage}</p>}
   </section>;
 }
 
 export function ToroSalesDashboard({ selection, setSelection }) {
   const [horizon, setHorizon] = useState('12');
-  const [year, setYear] = useState(() => chicagoDate().slice(0, 4));
   const [useShipDates, setUseShipDates] = useState(false);
   const [metric, setMetric] = useState('revenue');
   const [targets, setTargets] = useState(null);
@@ -345,13 +340,9 @@ export function ToroSalesDashboard({ selection, setSelection }) {
   const [expandedPeriod, setExpandedPeriod] = useState(null);
   const today = chicagoDate();
   const period = horizon === 'year' ? 'monthly' : 'weekly';
-  const { start, end } = salesForecastRange(today, horizon, year);
+  const { start, end } = salesForecastRange(today, horizon);
   const filters = useMemo(() => ({ start, end, useShipDates: String(useShipDates) }), [start, end, useShipDates]);
   const rows = useMemo(() => data ? bucketSales(data.daily, period, data.range) : [], [data, period]);
-  const currentYear = Number(today.slice(0, 4));
-  const lastYear = Math.max(currentYear, Number(year), Number(data?.bounds.end?.slice(0, 4) ?? currentYear),
-    ...Object.keys(targets ?? {}).map(value => Number(value.slice(0, 4))));
-  const years = Array.from({ length: lastYear - currentYear + 1 }, (_, index) => currentYear + index);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -412,11 +403,6 @@ export function ToroSalesDashboard({ selection, setSelection }) {
         {[['4', '4 weeks'], ['12', '12 weeks'], ['year', 'Year']].map(([value, label]) =>
           <button type="button" key={value} aria-pressed={horizon === value} onClick={() => setHorizon(value)}>{label}</button>)}
       </div>
-      {horizon === 'year' && <label className="forecast-year">Calendar year
-        <select value={year} onChange={event => setYear(event.target.value)}>
-          {years.map(value => <option key={value}>{value}</option>)}
-        </select>
-      </label>}
       <label className="checkbox-label"><input type="checkbox" role="switch" className="large-unit-switch" checked={useShipDates}
         onChange={event => setUseShipDates(event.target.checked)} />Use Ship Dates</label>
       <RevenueTargetControl targets={targets} setTargets={setTargets} defaultMonth={start.slice(0, 7)} />
@@ -432,8 +418,10 @@ export function ToroSalesDashboard({ selection, setSelection }) {
       </dl>
       <div className="forecast-grid">
         <ForecastTrend rows={rows} period={period} metric={metric} setMetric={setMetric} targets={targets} />
-        <PlantForecast plants={data.plants} metric="revenue" total={totals.revenue} />
-        <PlantForecast plants={data.plants} metric="quantity" total={totals.quantity} />
+        <RevenueBreakdown title="Revenue by plant" subtitle="Share of forecast revenue"
+          rows={data.plants.map(plant => ({ ...plant, id: plant.plant, label: plantLabel(plant.plant) }))} total={totals.revenue} />
+        <RevenueBreakdown title="Revenue by construction" subtitle="Top 10 by revenue · Share of total forecast revenue"
+          rows={data.constructions} total={totals.revenue} emptyMessage="No revenue with mapped BOM materials or an outsourced Art Memo in this period." />
       </div>
       <details className="forecast-detail">
         <summary>{period === 'weekly' ? 'Weekly' : 'Monthly'} totals</summary>

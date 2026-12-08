@@ -21,20 +21,27 @@ export function partChoices(db, itemId) {
     revisions: db.prepare('SELECT DISTINCT revision_id, revision_name FROM bom_components WHERE bom_id = ? ORDER BY revision_name, revision_id').all(bom.bom_id), isDefault: yes(bom.master_default) }));
   return { item, boms };
 }
-export function resolvePart(db, itemId, bomId, revisionId) {
-  const choice = partChoices(db, itemId);
-  if (!choice) throw new Error('Select an item from the parts database.');
-  const { item, boms } = choice;
+export class PartSelectionError extends Error {}
+
+export function resolveBomComponents(db, boms, bomId, revisionId) {
   let bom;
-  if (bomId) { bom = boms.find(b => b.bom_id === bomId); if (!bom) throw new Error('The selected BOM does not belong to this item.'); }
+  if (bomId) { bom = boms.find(b => b.bom_id === bomId); if (!bom) throw new PartSelectionError('The selected BOM does not belong to this item.'); }
   else if (boms.length === 1) bom = boms[0];
   else if (boms.filter(b => b.isDefault).length === 1) bom = boms.find(b => b.isDefault);
-  else if (boms.length > 1) throw new Error('Choose a BOM; there is no single Master Default.');
+  else if (boms.length > 1) throw new PartSelectionError('Choose a BOM; there is no single Master Default.');
   let revision;
-  if (revisionId) { revision = bom?.revisions.find(r => r.revision_id === revisionId); if (!revision) throw new Error('The selected revision does not belong to this BOM.'); }
+  if (revisionId) { revision = bom?.revisions.find(r => r.revision_id === revisionId); if (!revision) throw new PartSelectionError('The selected revision does not belong to this BOM.'); }
   else if (bom?.revisions.length === 1) revision = bom.revisions[0];
-  else if (bom?.revisions.length > 1) throw new Error('Choose a BOM revision.');
+  else if (bom?.revisions.length > 1) throw new PartSelectionError('Choose a BOM revision.');
   const components = bom && revision ? db.prepare('SELECT component_id, component_name FROM bom_components WHERE bom_id = ? AND revision_id = ? ORDER BY row_id').all(bom.bom_id, revision.revision_id) : [];
+  return { bom, revision, components };
+}
+
+export function resolvePart(db, itemId, bomId, revisionId) {
+  const choice = partChoices(db, itemId);
+  if (!choice) throw new PartSelectionError('Select an item from the parts database.');
+  const { item, boms } = choice;
+  const { bom, revision, components } = resolveBomComponents(db, boms, bomId, revisionId);
   const resolved = resolveMaterials(components.map(c => c.component_name ?? ''), dictionaryEntries(db, 'material'), []);
   const assignments = resolved.assignments;
   const part = {

@@ -6,6 +6,9 @@ import { chicagoDate, isoDate, parseSalesDate } from '../shared/sales-dates.js';
 import { mondaysInMonth } from '../shared/toro-sales.js';
 import { numberValue } from './abc-analysis.js';
 import { salesOrdersStatus } from './sales-orders.js';
+import { dictionaryEntries } from './dictionaries.js';
+import { resolveMaterials } from './dictionary-logic.js';
+import { PartSelectionError, partChoices, resolveBomComponents } from './queue-parts.js';
 
 const forecastPlants = { '1002': 'windom', '1027': 'exmark', '1006': 'tomah',
   '1105': 'plymouth', '1034': 'intimidator', '1029': 'juarez1029', '1030': 'juarez1030' };
@@ -26,6 +29,42 @@ export function forecastShipment(plantId, deliveryDate, today, { fallbackToJuare
 
 const key = value => String(value ?? '').trim().toUpperCase();
 const plantByCustomer = new Map(Object.entries(forecastPlants).map(([id, plantKey]) => [key(plants[plantKey].customer), id]));
+
+function topConstructionRevenue(db, skus) {
+  const materials = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'dictionary_entries'").get()
+    ? dictionaryEntries(db, 'material') : [];
+  const byItem = new Map();
+  const groups = new Map();
+  function readConstruction(itemId) {
+    const { item, boms } = partChoices(db, itemId);
+    if (/OUTSOURCED/i.test(item.art_memo ?? '')) return { id: 'outsourced', name: 'OUTSOURCED' };
+    try {
+      const { components } = resolveBomComponents(db, boms);
+      const { assignments } = resolveMaterials(components.map(component => component.component_name ?? ''), materials, []);
+      const layers = Object.entries(assignments).filter(([, value]) => value?.trim());
+      if (!layers.length) return null;
+      return {
+        id: JSON.stringify(layers.map(([type, value]) => [type, key(value).replace(/\s+/g, ' ')])),
+        name: layers.map(([type, value]) => type === 'Material' ? value.trim() : `${type}: ${value.trim()}`).join(' | ')
+      };
+    } catch (error) {
+      if (!(error instanceof PartSelectionError)) throw error;
+      return null;
+    }
+  }
+  for (const sku of skus) {
+    if (sku.revenue <= 0) continue;
+    if (!byItem.has(sku.itemId)) byItem.set(sku.itemId, readConstruction(sku.itemId));
+    const construction = byItem.get(sku.itemId);
+    if (!construction) continue;
+    const { id, name } = construction;
+    if (!groups.has(id)) groups.set(id, { id, label: name, revenue: 0, orderRevenue: 0 });
+    const group = groups.get(id);
+    group.revenue += sku.revenue;
+    group.orderRevenue += sku.orderRevenue;
+  }
+  return [...groups.values()].sort((a, b) => b.revenue - a.revenue || a.label.localeCompare(b.label)).slice(0, 10);
+}
 
 export function readToroSales(db, filters = {}, now = new Date(), selection) {
   const useShipDates = filters.useShipDates === 'true';
@@ -153,25 +192,27 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
     const status = matches.length > 1 ? 'Ambiguous part match' : !item ? 'No matching part' : !priced ? 'Missing / invalid Base Price' : 'Priced';
     if (!daily.has(forecastDate)) daily.set(forecastDate, { date: forecastDate, ...withOrderBreakdown() });
     const skuKey = JSON.stringify([key(sku), item?.item_id ?? null, status]);
-    if (!skus.has(skuKey)) skus.set(skuKey, { skuKey, sku, itemName: item?.item_name ?? row.searchPart ?? '', basePrice: priced ? price : null, status, ...blank() });
+    if (!skus.has(skuKey)) skus.set(skuKey, { skuKey, sku, itemId: item?.item_id ?? null, itemName: item?.item_name ?? row.searchPart ?? '', basePrice: priced ? price : null, status, ...withOrderBreakdown() });
     if (!plants.has(row.plant_id)) plants.set(row.plant_id, { plant: row.plant_id, ...withOrderBreakdown() });
     const day = daily.get(forecastDate);
     const plant = plants.get(row.plant_id);
-    for (const target of [totals, day, skus.get(skuKey), plant]) accumulate(target, row.quantity, revenue, priced);
+    const skuTotal = skus.get(skuKey);
+    for (const target of [totals, day, skuTotal, plant]) accumulate(target, row.quantity, revenue, priced);
     if (row.isSalesOrder) {
-      for (const target of [day, plant]) {
+      for (const target of [day, plant, skuTotal]) {
         target.orderRevenue += revenue;
         target.orderQuantity += row.quantity;
       }
     }
   }
   const dates = [...daily.keys()].sort();
+  const constructions = topConstructionRevenue(db, skus.values());
   return { bounds, range: { start: start ?? (useShipDates ? dates[0] : bounds.start) ?? null, end: end ?? (useShipDates ? dates.at(-1) : bounds.end) ?? null }, useShipDates, calculationDate,
     shippingIssues: [...shippingIssues.values()], unscheduledQuantity: 0, importedAt,
     salesOrdersImportedAt, salesOrderIssues, availablePlants: [...availablePlants].sort(),
     largeUnits: [...largeUnits.values()].sort((a, b) => a.sku.localeCompare(b.sku) || a.itemId.localeCompare(b.itemId)),
     totals, daily: dates.map(date => daily.get(date)), skus: [...skus.values()].sort((a, b) => b.revenue - a.revenue || a.sku.localeCompare(b.sku)),
-    plants: [...plants.values()].sort((a, b) => b.revenue - a.revenue) };
+    plants: [...plants.values()].sort((a, b) => b.revenue - a.revenue), constructions };
 }
 
 export function addToroSalesRoutes(app, db, writeAccess) {
