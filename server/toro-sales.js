@@ -79,7 +79,7 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
   }
   if (start && end && start > end) throw new Error('Start date must be on or before end date.');
   const indexes = [new Map(), new Map()];
-  for (const item of db.prepare('SELECT item_id, item_name, upc_code, base_price FROM items').all()) {
+  for (const item of db.prepare('SELECT item_id, item_name, upc_code, base_price, description FROM items').all()) {
     const raw = item.base_price?.trim();
     const price = raw && /^(?:\$\s*)?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?|\.\d+)$/.test(raw) ? Number(raw.replace(/[$,\s]/g, '')) : null;
     item.basePrice = Number.isFinite(price) ? price : null;
@@ -101,7 +101,7 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
     const item = matches.length === 1 ? matches[0] : null;
     if (item?.basePrice > 10 && !largeUnits.has(item.item_id)) {
       largeUnits.set(item.item_id, { itemId: item.item_id, sku: item.upc_code?.trim() || sku,
-        itemName: item.item_name, basePrice: item.basePrice });
+        itemName: item.item_name, description: item.description, basePrice: item.basePrice });
     }
   }
   for (const { customer_part_number: sku } of db.prepare('SELECT DISTINCT customer_part_number FROM toro_demand ORDER BY customer_part_number').iterate()) {

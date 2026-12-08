@@ -257,9 +257,9 @@ test('Large Units use a global per-item price list and reset exclusions for eith
   const server = createApp(db, { serveStatic: false }).listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => { server.close(); db.close(); });
-  db.exec(`INSERT INTO items(item_id,item_name,upc_code,base_price) VALUES
-      ('large','Large item','L','$10.25'),('edge','At cutoff','E','10'),
-      ('unknown','Unpriced','U','bad'),('other','Other plant','O','15');
+  db.exec(`INSERT INTO items(item_id,item_name,upc_code,base_price,description) VALUES
+      ('large','Large item','L','$10.25','Toro control panel'),('edge','At cutoff','E','10',NULL),
+      ('unknown','Unpriced','U','bad',NULL),('other','Other plant','O','15',NULL);
     INSERT INTO toro_demand VALUES ('L','1002','2099-01-08',2),('E','1002','2099-01-08',3),
       ('U','1002','2099-01-08',1),('O','9999','2099-01-15',1);
     INSERT INTO toro_import_status VALUES (1,'2026-12-01T12:00:00Z',4,4);
@@ -270,8 +270,8 @@ test('Large Units use a global per-item price list and reset exclusions for eith
 
   const url = `http://127.0.0.1:${server.address().port}/api/toro-sales`;
   const baseline = await (await fetch(`${url}?plant=1002`)).json();
-  assert.deepEqual(baseline.largeUnits.map(part => [part.itemId, part.sku, part.basePrice]), [
-    ['large', 'L', 10.25], ['other', 'O', 15],
+  assert.deepEqual(baseline.largeUnits.map(part => [part.itemId, part.sku, part.basePrice, part.description]), [
+    ['large', 'L', 10.25, 'Toro control panel'], ['other', 'O', 15, null],
   ]);
   assert.deepEqual(baseline.totals, { revenue: 91.5, quantity: 10, pricedQuantity: 9, unpricedQuantity: 1 });
   const selection = { importedAt: baseline.importedAt, salesOrdersImportedAt: baseline.salesOrdersImportedAt, excludedItemIds: ['large'] };

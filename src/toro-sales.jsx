@@ -64,9 +64,9 @@ function LargeUnitsDialog({ dialogRef, parts, excluded, onToggle }) {
     </div>
     <p>Parts with a Base Price above $10 USD per unit.</p>
     {parts.length ? <div className="table-scroll"><table>
-      <thead><tr><th>Toro SKU</th><th>Part name</th><th>Base Price</th><th>Include</th></tr></thead>
+      <thead><tr><th>Toro SKU</th><th>Part name</th><th>Description</th><th>Base Price</th><th>Include</th></tr></thead>
       <tbody>{parts.map(part => <tr key={part.itemId}>
-        <td>{part.sku}</td><td>{part.itemName || '—'}</td><td>{money(part.basePrice)}</td>
+        <td>{part.sku}</td><td>{part.itemName || '—'}</td><td>{part.description?.trim() || '—'}</td><td>{money(part.basePrice)}</td>
         <td><input type="checkbox" role="switch" className="large-unit-switch"
           aria-label={`Include ${part.sku} ${part.itemName}`} checked={!excluded.has(part.itemId)}
           onChange={event => onToggle(part.itemId, event.target.checked)}/></td>
