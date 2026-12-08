@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { bucketSales, forecastWeekRange, salesPeriodCsv } from '../shared/toro-sales.js';
+import { bucketSales, forecastWeekRange, salesForecastRange, salesPeriodCsv } from '../shared/toro-sales.js';
+import { chicagoDate, parseSalesDate } from '../shared/sales-dates.js';
 
 const money = v => new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(v);
 const num = v => new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(v);
+const axisNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 2 });
 const compact = v => new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(v);
-const colors = ['#75cbb7', '#7eaef5', '#b299ee', '#e5b96d', '#ee929e'];
+const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const fullDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const month = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' });
 
 const largeUnitsStorageKey = 'toro-sales-large-units';
 
@@ -16,6 +20,19 @@ function loadLargeUnitsSelection() {
   } catch {
     return null;
   }
+}
+
+export function useLargeUnitsSelection() {
+  const [selection, setSelection] = useState(loadLargeUnitsSelection);
+  useEffect(() => {
+    try {
+      if (selection) localStorage.setItem(largeUnitsStorageKey, JSON.stringify(selection));
+      else localStorage.removeItem(largeUnitsStorageKey);
+    } catch {
+      // Selection stays available for this session without browser storage.
+    }
+  }, [selection]);
+  return [selection, setSelection];
 }
 
 async function fetchToroSales(filters, selection, signal, errorMessage) {
@@ -49,28 +66,79 @@ function LargeUnitsDialog({ dialogRef, parts, excluded, onToggle }) {
   </dialog>;
 }
 
-function SalesOrderReview({ issues }) {
-  return <section><h2>Sales order review</h2>
-    <p>{num(issues.length)} open lines need a valid date or quantity before they can be included. When Delivery Requested is blank, the dashboard uses Ship Date. This review follows the plant and SKU filters across all dates.</p>
-    <details><summary>View sales order issues</summary><div className="table-scroll"><table>
-      <thead><tr><th>Order</th><th>Line</th><th>Plant</th><th>SKU</th><th>Delivery Requested</th><th>Issue</th></tr></thead>
-      <tbody>{issues.map(issue => <tr key={issue.rowId}><td>{issue.order}</td><td>{issue.line || '—'}</td><td>{issue.plant}</td><td>{issue.sku || '—'}</td><td>{issue.deliveryRequested || '—'}</td><td>{issue.reason}</td></tr>)}</tbody>
-    </table></div></details>
-  </section>;
+function selectionMatches(selection, data) {
+  return selection?.importedAt === data.importedAt && selection?.salesOrdersImportedAt === data.salesOrdersImportedAt;
 }
 
-function PeriodParts({ date, period, filters, range, selection }) {
-  const label = period === 'weekly' ? `week of ${date}` : date;
+export function LargeUnitsControl({ selection, setSelection }) {
+  const dialog = useRef(null);
+  const request = useRef(null);
+  const [data, setData] = useState(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const excluded = new Set(selection?.excludedItemIds);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function open() {
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    setError('');
+    try {
+      const result = await fetchToroSales(salesForecastRange(chicagoDate(), '4'), null, controller.signal, 'Could not load Large Units.');
+      if (controller.signal.aborted) return;
+      setData(result);
+      setSelection(current => selectionMatches(current, result) ? current : null);
+      dialog.current.showModal();
+    } catch (error) {
+      if (!controller.signal.aborted) setError(error.message);
+    } finally {
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  function toggle(itemId, included) {
+    const { importedAt, salesOrdersImportedAt } = data;
+    setSelection(current => {
+      const ids = new Set(selectionMatches(current, data) ? current.excludedItemIds : []);
+      if (included) ids.delete(itemId);
+      else ids.add(itemId);
+      return ids.size ? { importedAt, salesOrdersImportedAt, excludedItemIds: [...ids] } : null;
+    });
+  }
+
+  return <div>
+    <button type="button" onClick={open} disabled={pending} aria-haspopup="dialog">
+      {pending ? 'Loading Large Units…' : `Large Units${excluded.size ? ` (${excluded.size} excluded)` : ''}`}
+    </button>
+    {error && <p className="error" role="alert">{error}</p>}
+    <LargeUnitsDialog dialogRef={dialog} parts={data?.largeUnits ?? []} excluded={excluded} onToggle={toggle} />
+  </div>;
+}
+
+function SalesOrderReview({ issues }) {
+  return <details className="forecast-detail">
+    <summary>Sales order review ({num(issues.length)})</summary>
+    <p className="help">These open lines need a valid date or quantity. When Delivery Requested is blank, the dashboard uses Ship Date. The review covers all dates.</p>
+    <div className="table-scroll"><table>
+      <thead><tr><th>Order</th><th>Line</th><th>Plant</th><th>SKU</th><th>Delivery Requested</th><th>Issue</th></tr></thead>
+      <tbody>{issues.map(issue => <tr key={issue.rowId}><td>{issue.order}</td><td>{issue.line || '—'}</td><td>{issue.plant}</td><td>{issue.sku || '—'}</td><td>{issue.deliveryRequested || '—'}</td><td>{issue.reason}</td></tr>)}</tbody>
+    </table></div>
+  </details>;
+}
+
+function PeriodParts({ date, filters, range, selection }) {
+  const label = `week of ${date}`;
   const [data, setData] = useState(null), [error, setError] = useState(''), [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setData(null); setError('');
-    const dates = period === 'weekly' ? forecastWeekRange(date, range) : { start: date, end: date };
+    const dates = forecastWeekRange(date, range);
     fetchToroSales({ ...filters, ...dates }, selection, controller.signal, 'Could not load period parts.').then(result => {
       if (!controller.signal.aborted) setData(result);
     }).catch(e => { if (e.name !== 'AbortError') setError(e.message); });
     return () => controller.abort();
-  }, [date, period, filters, range, selection, attempt]);
+  }, [date, filters, range, selection, attempt]);
   return <div className="forecast-week-parts"><h3>Parts for {label}</h3>
     {!data && !error && <p role="status">Loading parts…</p>}
     {error && <p role="alert" className="error">{error} <button onClick={() => setAttempt(v => v + 1)}>Retry</button></p>}
@@ -78,100 +146,205 @@ function PeriodParts({ date, period, filters, range, selection }) {
   </div>;
 }
 
-function Trend({ rows, field, title, currency = false }) {
-  const max = Math.max(...rows.map(r => r[field]), 1);
-  const x = i => 62 + i * 880 / Math.max(rows.length - 1, 1);
-  const y = value => 225 - value / max * 185;
-  const points = rows.map((r, i) => `${x(i)},${y(r[field])}`).join(' ');
-  return <section className="forecast-chart"><h2>{title}</h2>{!rows.length ? <p>No demand in this selection.</p> : <svg viewBox="0 0 1000 275" role="img" aria-label={`${title}. ${rows.length} periods. Exact values are in the period table below.`}>
-    {[0, .25, .5, .75, 1].map(t => <g key={t}><line x1="62" x2="945" y1={y(max * t)} y2={y(max * t)} stroke="var(--line)"/><text x="50" y={y(max * t) + 4} textAnchor="end">{currency ? '$' : ''}{compact(max * t)}</text></g>)}
-    <polygon points={`62,225 ${points} ${x(rows.length - 1)},225`} fill={currency ? '#75cbb71c' : '#7eaef51c'}/>
-    <polyline points={points} fill="none" stroke={currency ? colors[0] : colors[1]} strokeWidth="3"/>
-    {rows.map((r, i) => <circle key={r.date} cx={x(i)} cy={y(r[field])} r={rows.length > 100 ? 2 : 4} fill={currency ? colors[0] : colors[1]}><title>{r.date}: {currency ? money(r[field]) : num(r[field])}</title></circle>)}
-    {[...new Set([0, Math.floor((rows.length - 1) / 2), rows.length - 1])].map(i => <text key={i} x={x(i)} y="254" textAnchor={i === 0 ? 'start' : i === rows.length - 1 ? 'end' : 'middle'}>{rows[i].date}</text>)}
-  </svg>}</section>;
+function ForecastSourceBar({ row, metric, scale, label, orientation }) {
+  const currency = metric === 'revenue';
+  const format = currency ? money : num;
+  const orders = row[currency ? 'orderRevenue' : 'orderQuantity'] ?? 0;
+  const forecast = Math.max(0, row[metric] - orders);
+  const description = `${label} · Toro Daily Forecast: ${format(forecast)} · Open sales orders: ${format(orders)} · Total: ${format(row[metric])}`;
+  const size = orientation === 'vertical' ? 'height' : 'width';
+  return <div className={`forecast-source-bar ${orientation}`} role="img" aria-label={description} title={description}>
+    <div className="forecast-source-daily" style={{ [size]: `${100 * forecast / scale}%` }} />
+    <div className="forecast-source-orders" style={{ [size]: `${100 * orders / scale}%` }} />
+  </div>;
 }
 
-function Bars({ rows, label, title, onSelect }) {
-  const max = Math.max(...rows.map(r => r.revenue), 1);
-  return <section><h2>{title}</h2><div className="forecast-bars">{rows.length ? rows.map((r, i) => <div key={r.skuKey ?? r[label]}>
-    <div className="forecast-bar-label">{onSelect ? <button onClick={() => onSelect(r[label])}>{r[label]}</button> : <span>{r[label]}</span>}<strong>{money(r.revenue)}</strong></div>
-    <div className="forecast-bar-track"><div style={{ width: `${r.revenue / max * 100}%`, background: colors[i % colors.length] }}/></div>
-  </div>) : <p>No priced demand in this selection.</p>}</div></section>;
+function ForecastTrend({ rows, period, metric, setMetric }) {
+  const currency = metric === 'revenue';
+  const format = currency ? money : num;
+  const dateFormat = period === 'weekly' ? shortDate : month;
+  const label = row => dateFormat.format(parseSalesDate(period === 'weekly' ? row.date : `${row.date}-01`));
+  const peak = rows.reduce((highest, row) => !highest || row[metric] > highest[metric] ? row : highest, null);
+  const hasDemand = peak?.[metric] > 0;
+  const title = `${period === 'weekly' ? 'Weekly' : 'Monthly'} ${currency ? 'revenue' : 'demand units'}`;
+  const xLabel = period === 'weekly' ? 'Week starting Monday' : 'Calendar month';
+  const yLabel = currency ? 'Revenue (USD)' : 'Demand units';
+  const magnitude = hasDemand ? 10 ** Math.floor(Math.log10(peak[metric] / 4)) : 1;
+  const step = magnitude * ([1, 2, 2.5, 5, 10].find(value => value * magnitude * 4 >= peak?.[metric]) ?? 10);
+  return <section className="forecast-chart" aria-labelledby="forecast-trend-title">
+    <div className="forecast-panel-heading">
+      <h2 id="forecast-trend-title">{title}</h2>
+      <div className="forecast-segment" role="group" aria-label="Chart measure">
+        <button type="button" aria-pressed={currency} onClick={() => setMetric('revenue')}>Revenue</button>
+        <button type="button" aria-pressed={!currency} onClick={() => setMetric('quantity')}>Units</button>
+      </div>
+    </div>
+    <ul className="forecast-legend" aria-label="Demand sources">
+      <li><span className="forecast-source-daily" aria-hidden="true" />Toro Daily Forecast</li>
+      <li><span className="forecast-source-orders" aria-hidden="true" />Open sales orders</li>
+    </ul>
+    {hasDemand ? <>
+      <div className="forecast-axis-title">{yLabel}</div>
+      <div className="forecast-axis-layout">
+        <div className="forecast-axis-ticks" aria-hidden="true">
+          {[4, 3, 2, 1, 0].map(tick => <span key={tick}>
+            {currency ? '$' : ''}{axisNumber.format(tick * step)}
+          </span>)}
+        </div>
+        <div className="forecast-plot" style={{ gridTemplateColumns: `repeat(${rows.length}, minmax(0, 1fr))` }}>
+          {rows.map(row => <div className="forecast-column" key={row.date}>
+            <div className="forecast-column-track">
+              <ForecastSourceBar row={row} metric={metric} scale={step * 4} label={label(row)} orientation="vertical" />
+            </div>
+            <span>{label(row)}</span>
+          </div>)}
+          <div className="forecast-axis-caption">{xLabel}</div>
+        </div>
+      </div>
+      <p className="help">Peak {period === 'weekly' ? 'week' : 'month'} · {label(peak)} · {format(peak[metric])}</p>
+    </> : <p>No {currency ? 'priced demand' : 'demand'} in this period.</p>}
+  </section>;
 }
 
-export function ToroSalesDashboard() {
-  const [filters, setFilters] = useState({ start: '', end: '', plant: '', search: '', useShipDates: 'false' });
-  const [applied, setApplied] = useState(filters);
-  const [period, setPeriod] = useState('weekly');
-  const [data, setData] = useState(null), [error, setError] = useState(''), [loading, setLoading] = useState(true);
+function PlantForecast({ plants, metric, total }) {
+  const currency = metric === 'revenue';
+  const title = currency ? 'Revenue by plant' : 'Demand units by plant';
+  const format = currency ? money : num;
+  const ranked = plants.filter(plant => plant[metric] > 0).sort((a, b) => b[metric] - a[metric]);
+  return <section className={`forecast-plant-chart forecast-plant-${metric}`} aria-label={title}>
+    <h2>{title}</h2>
+    <p className="help">Share of {currency ? 'forecast revenue' : 'total demand units'}</p>
+    {ranked.length ? <div className="forecast-bars">{ranked.map(plant => {
+      const share = 100 * plant[metric] / total;
+      return <div key={plant.plant}>
+        <div className="forecast-bar-label">
+          <span>Plant {plant.plant}</span>
+          <span>{format(plant[metric])} <strong>{num(share)}%</strong></span>
+        </div>
+        <div className="forecast-bar-track">
+          <ForecastSourceBar row={plant} metric={metric} scale={total} label={`Plant ${plant.plant}`} orientation="horizontal" />
+        </div>
+      </div>;
+    })}</div> : <p>No {currency ? 'priced demand' : 'demand'} in this period.</p>}
+  </section>;
+}
+
+export function ToroSalesDashboard({ selection, setSelection }) {
+  const [horizon, setHorizon] = useState('12');
+  const [year, setYear] = useState(() => chicagoDate().slice(0, 4));
+  const [useShipDates, setUseShipDates] = useState(false);
+  const [metric, setMetric] = useState('revenue');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [expandedPeriod, setExpandedPeriod] = useState(null);
-  const [selection, setSelection] = useState(loadLargeUnitsSelection);
-  const largeUnitsDialog = useRef(null);
-  const excluded = useMemo(() => new Set(selection?.excludedItemIds), [selection]);
-  useEffect(() => {
-    try {
-      if (selection) localStorage.setItem(largeUnitsStorageKey, JSON.stringify(selection));
-      else localStorage.removeItem(largeUnitsStorageKey);
-    } catch {
-      // The switches still work when browser storage is unavailable.
-    }
-  }, [selection]);
-  useEffect(() => { setExpandedPeriod(null); }, [applied, period, revision]);
+  const today = chicagoDate();
+  const period = horizon === 'year' ? 'monthly' : 'weekly';
+  const { start, end } = salesForecastRange(today, horizon, year);
+  const filters = useMemo(() => ({ start, end, useShipDates: String(useShipDates) }), [start, end, useShipDates]);
+  const rows = useMemo(() => data ? bucketSales(data.daily, period, data.range) : [], [data, period]);
+  const currentYear = Number(today.slice(0, 4));
+  const lastYear = Math.max(currentYear, Number(year), Number(data?.bounds.end?.slice(0, 4) ?? currentYear));
+  const years = Array.from({ length: lastYear - currentYear + 1 }, (_, index) => currentYear + index);
+
   useEffect(() => {
     const controller = new AbortController();
-    setLoading(true); setError('');
-    fetchToroSales(applied, selection, controller.signal, 'Could not load sales forecast.').then(result => {
+    setLoading(true);
+    setError('');
+    setExpandedPeriod(null);
+    fetchToroSales(filters, selection, controller.signal, 'Could not load sales forecast.').then(result => {
       if (controller.signal.aborted) return;
-      if (selection && (selection.importedAt !== result.importedAt || selection.salesOrdersImportedAt !== result.salesOrdersImportedAt)) {
-        setSelection(null);
-      }
+      if (selection && !selectionMatches(selection, result)) setSelection(current => current === selection ? null : current);
       setData(result);
-    }).catch(e => { if (e.name !== 'AbortError') setError(e.message); }).finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    return () => controller.abort();
-  }, [applied, revision, selection]);
-  const rows = useMemo(() => bucketSales(data?.daily ?? [], period), [data, period]);
-  const change = (name, value) => setFilters(f => ({ ...f, [name]: value }));
-  function toggleLargeUnit(itemId, included) {
-    const { importedAt, salesOrdersImportedAt } = data;
-    setSelection(current => {
-      const ids = new Set(current?.excludedItemIds);
-      if (included) ids.delete(itemId);
-      else ids.add(itemId);
-      return ids.size ? { importedAt, salesOrdersImportedAt, excludedItemIds: [...ids] } : null;
+    }).catch(error => {
+      if (!controller.signal.aborted) setError(error.message);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
     });
-  }
+    return () => controller.abort();
+  }, [filters, revision, selection, setSelection]);
+
   function exportCsv() {
     const url = URL.createObjectURL(new Blob([salesPeriodCsv(rows, data.useShipDates)], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a'); link.href = url; link.download = `Toro-sales-${data.useShipDates ? 'ship' : 'delivery'}-${period}.csv`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `Toro-sales-${data.useShipDates ? 'ship' : 'delivery'}-${period}-${data.range.start}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+
+  const totals = data?.totals;
+  const showForecast = !loading && !error && data?.range.start === start && data.range.end === end && data.useShipDates === useShipDates;
+  const coverage = totals?.quantity ? `${(100 * totals.pricedQuantity / totals.quantity).toFixed(1)}%` : '—';
   return <div className="forecast-dashboard">
-    <div className="forecast-heading"><div><p className="forecast-eyebrow">TORO · SALES INTELLIGENCE</p><h1>Toro Sales Forecast Dashboard</h1><p className="help">Turn daily demand into a clear revenue outlook.</p></div><div className="toolbar"><label className="checkbox-label"><input type="checkbox" role="switch" checked={applied.useShipDates === 'true'} onChange={e => { const value = String(e.target.checked); setFilters(f => ({ ...f, useShipDates: value })); setApplied(f => ({ ...f, useShipDates: value })); }}/>Use Ship Dates</label><button onClick={() => largeUnitsDialog.current.showModal()} disabled={!data}>Large Units{excluded.size ? ` (${excluded.size} excluded)` : ''}</button><button onClick={() => setRevision(v => v + 1)} disabled={loading}>Refresh data</button></div></div>
-    <LargeUnitsDialog dialogRef={largeUnitsDialog} parts={data?.largeUnits ?? []} excluded={excluded} onToggle={toggleLargeUnit}/>
-    <section><form className="toolbar" onSubmit={e => { e.preventDefault(); setApplied({ ...filters }); }}>
-      <label>From<input type="date" value={filters.start} onChange={e => change('start', e.target.value)}/></label>
-      <label>Through<input type="date" value={filters.end} onChange={e => change('end', e.target.value)}/></label>
-      <label>Plant<select value={filters.plant} onChange={e => change('plant', e.target.value)}><option value="">All plants</option>{data?.availablePlants.map(p => <option key={p}>{p}</option>)}</select></label>
-      <label>SKU or part name<input value={filters.search} placeholder="Search parts…" onChange={e => change('search', e.target.value)}/></label>
-      <button disabled={loading}>Apply filters</button><button type="button" onClick={() => { const f = { start: '', end: '', plant: '', search: '', useShipDates: applied.useShipDates }; setFilters(f); setApplied(f); }}>Reset</button>
-    </form><p className="help">Forecast revenue uses Toro Daily Forecast demand plus outstanding sales order quantities, valued at the current Base Price (USD). Pricing matches UPC Code first, then Item Name.</p></section>
-    {loading && <p role="status">Loading sales forecast…</p>}{error && <p className="error" role="alert">{error}</p>}
-    {!loading && !error && data && <>
-      <p className="help forecast-range">{data.useShipDates ? `Ship date basis · Calculated ${data.calculationDate} (Chicago). Plant rules calculate ship dates from forecast dates and order delivery requests. Orders with a blank Delivery Requested use their Ship Date.` : 'Delivery date basis · Uses Toro Daily Forecast dates and order Delivery Requested dates, or Ship Date when Delivery Requested is blank.'}</p>
-      <p className="help">Past dates roll into today ({data.calculationDate}, Chicago) for report totals and filters.</p>
-      <p className="help">{data.daily.length ? `${data.range.start} through ${data.range.end}` : 'No scheduled demand matches this selection.'}</p>
-      <p className="help">{data.importedAt ? `Toro Daily Forecast imported ${new Date(data.importedAt).toLocaleString()}` : 'Toro Daily Forecast unavailable'} · {data.salesOrdersImportedAt ? `Sales Orders imported ${new Date(data.salesOrdersImportedAt).toLocaleString()}` : 'Sales Orders unavailable. Upload a snapshot in Snapshots & imports.'}</p>
-      {data.salesOrderIssues.length > 0 && <SalesOrderReview issues={data.salesOrderIssues}/>}
-      {data.useShipDates && data.shippingIssues.length > 0 && <section><h2>Shipping review</h2><p>Plants without a shipping rule use the delivery date. If a plant’s rule cannot meet the requested date, the dashboard uses today. These dates count in charts and totals and follow the ship-date filters.</p><details><summary>View scheduling issues ({data.shippingIssues.length})</summary><div className="table-scroll"><table><thead><tr><th>Plant</th><th>Delivery date</th><th>Ship date</th><th>Units</th><th>Review / warning</th></tr></thead><tbody>{data.shippingIssues.map((issue, i) => <tr key={i}><td>{issue.plant}</td><td>{issue.deliveryDate}</td><td>{issue.shipDate}</td><td>{num(issue.quantity)}</td><td>{issue.reason}</td></tr>)}</tbody></table></div></details></section>}
-      <dl className="forecast-kpis">{[['Forecast revenue', money(data.totals.revenue)], ['Demand units', num(data.totals.quantity)], ['Forecast SKUs', num(data.skus.length)], ['Priced demand coverage', `${data.totals.quantity ? (100 * data.totals.pricedQuantity / data.totals.quantity).toFixed(1) : '0'}%`]].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      {data.totals.unpricedQuantity > 0 && <aside>{num(data.totals.unpricedQuantity)} units across {data.skus.filter(s => s.status !== 'Priced').length} SKUs have unresolved pricing. Revenue excludes these units; see pricing status below.</aside>}
-      <div className="toolbar"><label>Forecast view<select value={period} onChange={e => setPeriod(e.target.value)}>{['daily', 'weekly', 'monthly', 'yearly'].map(p => <option key={p} value={p}>{p[0].toUpperCase() + p.slice(1)}</option>)}</select></label><button onClick={exportCsv}>Export period totals</button><span className="help">Weeks begin Monday. Boundary weeks and years include only demand within the selected dates.</span></div>
-      <Trend rows={rows} field="revenue" title={`${period[0].toUpperCase() + period.slice(1)} revenue forecast`} currency/>
-      <div className="forecast-grid"><Bars rows={data.skus.filter(s => s.status === 'Priced').slice(0, 10)} label="sku" title="Top 10 SKUs by forecast sales" onSelect={sku => { const f = { ...applied, search: sku }; setFilters(f); setApplied(f); }}/><Bars rows={data.plants} label="plant" title="Forecast revenue by plant"/></div>
-      <Trend rows={rows} field="quantity" title="Demand volume by period"/>
-      <section><h2>SKU sales rankings & pricing coverage</h2><p className="help">Sorted by forecast revenue. All selected SKUs included.</p><div className="table-scroll"><table><thead><tr>{['Rank', 'Toro SKU', 'Part name', 'Base Price', 'Demand units', 'Forecast sales', 'Share of revenue', 'Pricing status'].map(h => <th key={h}>{h}</th>)}</tr></thead><tbody>{data.skus.map((r, i) => <tr key={r.skuKey}><td>{i + 1}</td><td>{r.sku}</td><td>{r.itemName || '—'}</td><td>{r.basePrice === null ? '—' : money(r.basePrice)}</td><td>{num(r.quantity)}</td><td>{r.status === 'Priced' ? money(r.revenue) : '—'}</td><td>{data.totals.revenue ? (100 * r.revenue / data.totals.revenue).toFixed(1) : '0'}%</td><td><span className={`badge ${r.status !== 'Priced' ? 'warning' : ''}`}>{r.status}</span></td></tr>)}</tbody></table></div>{!data.skus.length && <p>No demand matches these filters.</p>}</section>
-      <section><h2>Forecast period detail</h2>{['daily', 'weekly'].includes(period) && <p className="help">Click a {period === 'daily' ? 'day' : 'week'} to see its parts and quantities. Includes only demand within your selected filters and date basis.</p>}<div className="table-scroll"><table><thead><tr><th>Period {period === 'weekly' && '(Monday)'}</th><th>Forecast revenue</th><th>Demand units</th><th>Unpriced units</th></tr></thead><tbody>{rows.map(r => <React.Fragment key={r.date}><tr><td>{['daily', 'weekly'].includes(period) ? <button className="forecast-week-button" aria-expanded={expandedPeriod === r.date} aria-controls={`period-${r.date}`} onClick={() => setExpandedPeriod(current => current === r.date ? null : r.date)}>{expandedPeriod === r.date ? '▾' : '▸'} {r.date}</button> : r.date}</td><td>{money(r.revenue)}</td><td>{num(r.quantity)}</td><td>{num(r.unpricedQuantity)}</td></tr>{['daily', 'weekly'].includes(period) && expandedPeriod === r.date && <tr><td colSpan="4" id={`period-${r.date}`}><PeriodParts date={r.date} period={period} filters={applied} range={data.range} selection={selection}/></td></tr>}</React.Fragment>)}</tbody></table></div><p className="help">Dates without imported demand contribute zero. Yearly totals reflect available demand, which may cover a partial year.</p></section>
+    <div className="forecast-heading">
+      <div>
+        <p className="forecast-eyebrow">TORO · SALES INTELLIGENCE</p>
+        <h1>Toro Sales Forecast</h1>
+        <p className="help">All plants · {fullDate.format(parseSalesDate(start))} – {fullDate.format(parseSalesDate(end))} · {useShipDates ? 'Ship' : 'Delivery'} date basis</p>
+      </div>
+      <div className="forecast-freshness help">
+        <div>Forecast import · {data?.importedAt ? new Date(data.importedAt).toLocaleString() : data ? 'Unavailable' : '—'}</div>
+        <div>Sales orders import · {data?.salesOrdersImportedAt ? new Date(data.salesOrdersImportedAt).toLocaleString() : data ? 'Unavailable' : '—'}</div>
+      </div>
+    </div>
+    <div className="forecast-controls">
+      <div className="forecast-segment" role="group" aria-label="Forecast horizon">
+        {[['4', '4 weeks'], ['12', '12 weeks'], ['year', 'Year']].map(([value, label]) =>
+          <button type="button" key={value} aria-pressed={horizon === value} onClick={() => setHorizon(value)}>{label}</button>)}
+      </div>
+      {horizon === 'year' && <label className="forecast-year">Calendar year
+        <select value={year} onChange={event => setYear(event.target.value)}>
+          {years.map(value => <option key={value}>{value}</option>)}
+        </select>
+      </label>}
+      <label className="checkbox-label"><input type="checkbox" role="switch" className="large-unit-switch" checked={useShipDates}
+        onChange={event => setUseShipDates(event.target.checked)} />Use Ship Dates</label>
+    </div>
+    {loading && <p role="status">Loading sales forecast…</p>}
+    {error && <p className="error" role="alert">{error} <button type="button" onClick={() => setRevision(value => value + 1)}>Retry</button></p>}
+    {showForecast && <>
+      <dl className="forecast-kpis">
+        <div><dt>Forecast revenue</dt><dd>{money(totals.revenue)}</dd><small className="help">USD at current Base Price</small></div>
+        <div><dt>Demand units</dt><dd>{num(totals.quantity)}</dd><small className="help">Forecast + open orders</small></div>
+        <div><dt>Priced demand coverage</dt><dd>{coverage}</dd><small className="help">{num(totals.unpricedQuantity)} units without pricing</small></div>
+      </dl>
+      <div className="forecast-grid">
+        <ForecastTrend rows={rows} period={period} metric={metric} setMetric={setMetric} />
+        <PlantForecast plants={data.plants} metric="revenue" total={totals.revenue} />
+        <PlantForecast plants={data.plants} metric="quantity" total={totals.quantity} />
+      </div>
+      <details className="forecast-detail">
+        <summary>{period === 'weekly' ? 'Weekly' : 'Monthly'} totals</summary>
+        <div className="forecast-panel-heading">
+          <p className="help">{period === 'weekly' ? 'Weeks begin Monday. Select a week to see its parts.' : 'Calendar months with no demand show zero.'}</p>
+          <button type="button" onClick={exportCsv}>Export period totals</button>
+        </div>
+        <div className="table-scroll"><table>
+          <thead><tr><th>{period === 'weekly' ? 'Week of (Monday)' : 'Month'}</th><th>Forecast revenue</th><th>Demand units</th><th>Unpriced units</th></tr></thead>
+          <tbody>{rows.map(row => <React.Fragment key={row.date}>
+            <tr><td>{period === 'weekly' ?
+              <button className="forecast-week-button" aria-expanded={expandedPeriod === row.date}
+                onClick={() => setExpandedPeriod(current => current === row.date ? null : row.date)}>
+                {expandedPeriod === row.date ? '▾' : '▸'} {row.date}
+              </button> : row.date}</td><td>{money(row.revenue)}</td><td>{num(row.quantity)}</td><td>{num(row.unpricedQuantity)}</td></tr>
+            {period === 'weekly' && expandedPeriod === row.date && <tr><td colSpan="4">
+              <PeriodParts date={row.date} filters={filters} range={data.range} selection={selection} />
+            </td></tr>}
+          </React.Fragment>)}</tbody>
+        </table></div>
+      </details>
+      <details className="forecast-detail"><summary>SKU rankings & pricing</summary><div className="table-scroll"><table><thead><tr>{['Rank', 'Toro SKU', 'Part name', 'Base Price', 'Demand units', 'Forecast sales', 'Share of revenue', 'Pricing status'].map(h => <th key={h}>{h}</th>)}</tr></thead><tbody>{data.skus.map((r, i) => <tr key={r.skuKey}><td>{i + 1}</td><td>{r.sku}</td><td>{r.itemName || '—'}</td><td>{r.basePrice === null ? '—' : money(r.basePrice)}</td><td>{num(r.quantity)}</td><td>{r.status === 'Priced' ? money(r.revenue) : '—'}</td><td>{data.totals.revenue ? (100 * r.revenue / data.totals.revenue).toFixed(1) : '0'}%</td><td><span className={`badge ${r.status !== 'Priced' ? 'warning' : ''}`}>{r.status}</span></td></tr>)}</tbody></table></div>{!data.skus.length && <p>No demand in this period.</p>}</details>
+      {data.salesOrderIssues.length > 0 && <SalesOrderReview issues={data.salesOrderIssues} />}
+      {data.shippingIssues.length > 0 && <details className="forecast-detail">
+        <summary>Shipping review ({num(data.shippingIssues.length)})</summary>
+        <p className="help">Plants without a shipping rule use the delivery date. If a rule cannot meet the requested date, the dashboard uses today.</p>
+        <div className="table-scroll"><table><thead><tr><th>Plant</th><th>Delivery date</th><th>Ship date</th><th>Units</th><th>Review / warning</th></tr></thead>
+          <tbody>{data.shippingIssues.map(issue => <tr key={`${issue.plant}-${issue.deliveryDate}-${issue.reason}`}><td>{issue.plant}</td><td>{issue.deliveryDate}</td><td>{issue.shipDate}</td><td>{num(issue.quantity)}</td><td>{issue.reason}</td></tr>)}</tbody>
+        </table></div>
+      </details>}
+      <p className="help forecast-note">Revenue combines Toro Daily Forecast and outstanding sales orders. Units without pricing are excluded from revenue. Past demand rolls into today (Chicago).</p>
     </>}
   </div>;
 }

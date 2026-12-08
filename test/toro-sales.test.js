@@ -3,9 +3,27 @@ import { test } from 'node:test';
 import { openDatabase } from '../server/database.js';
 import { createForecastSchema } from '../server/toro-database.js';
 import { forecastShipment, readToroSales } from '../server/toro-sales.js';
-import { bucketSales, forecastWeekRange, salesPeriodCsv } from '../shared/toro-sales.js';
+import { bucketSales, forecastWeekRange, salesForecastRange, salesPeriodCsv } from '../shared/toro-sales.js';
 import { createApp } from '../server/app.js';
 import { plants } from '../server/windom.js';
+
+test('executive forecast horizons include partial current weeks and all months in the selected year', () => {
+  const today = '2026-12-08';
+  const four = salesForecastRange(today, '4');
+  const twelve = salesForecastRange(today, '12');
+  assert.deepEqual(four, { start: today, end: '2027-01-03' });
+  assert.deepEqual(twelve, { start: today, end: '2027-02-28' });
+  assert.equal(bucketSales([], 'weekly', four).length, 4);
+  assert.equal(bucketSales([], 'weekly', twelve).length, 12);
+
+  const year = salesForecastRange(today, 'year', '2027');
+  assert.deepEqual(year, { start: '2027-01-01', end: '2027-12-31' });
+  const months = bucketSales([{ date: '2027-06-02', revenue: 40, quantity: 2, unpricedQuantity: 0 }], 'monthly', year);
+  assert.equal(months.length, 12);
+  assert.equal(months[0].date, '2027-01');
+  assert.equal(months[5].revenue, 40);
+  assert.equal(months.at(-1).date, '2027-12');
+});
 
 test('weekly drilldown preserves partial-week filters and the selected date basis', t => {
   assert.deepEqual(forecastWeekRange('2026-12-28'), { start: '2026-12-28', end: '2027-01-03' });
@@ -228,8 +246,16 @@ test('open Toro orders join daily forecast and reconcile with drilldown and expo
   assert.deepEqual(readToroSales(db, { plant: '1002', search: 'Part A' }, now).salesOrderIssues.map(issue => issue.order), ['SO-BAD-QTY']);
   const exmark = readToroSales(db, { plant: '1027', start: '2027-02-01', end: '2027-02-01' }, now);
   assert.equal(exmark.totals.unpricedQuantity, 4);
+  assert.equal(exmark.plants[0].orderQuantity, 4);
+  assert.equal(exmark.plants[0].orderRevenue, 0);
 
   const week = bucketSales(delivery.daily, 'weekly').find(row => row.date === '2026-12-28');
+  assert.equal(week.orderQuantity, 5);
+  assert.equal(week.orderRevenue, 10);
+  assert.equal(week.revenue - week.orderRevenue, 20);
+  const january = bucketSales(delivery.daily, 'monthly').find(row => row.date === '2027-01');
+  assert.equal(january.orderRevenue, week.orderRevenue);
+  assert.equal(delivery.plants.find(row => row.plant === '1002').orderRevenue, week.orderRevenue);
   const detail = readToroSales(db, forecastWeekRange(week.date, delivery.range), now);
   assert.equal(detail.skus[0].quantity, week.quantity);
   assert.equal(detail.totals.revenue, week.revenue);
@@ -237,6 +263,7 @@ test('open Toro orders join daily forecast and reconcile with drilldown and expo
 
   const ship = readToroSales(db, { useShipDates: 'true', plant: '1002', start: '2026-12-29', end: '2026-12-29' }, now);
   assert.deepEqual(ship.daily.map(row => [row.date, row.quantity]), [['2026-12-29', 15]]);
+  assert.equal(ship.daily[0].orderRevenue, 10);
   assert.match(salesPeriodCsv(bucketSales(ship.daily, 'yearly'), true), /2026,30\.00,15,0$/);
   assert.equal(readToroSales(db, { useShipDates: 'true', plant: '1002', start: '2027-01-01' }, now).totals.quantity, 0);
   add({ delivery: '2026-12-05', order: 'SO-WEEKEND' });

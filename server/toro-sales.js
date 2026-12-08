@@ -105,7 +105,7 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
       if (!bounds.end || date > bounds.end) bounds.end = date;
       if (filters.plant && filters.plant !== plantId) continue;
       salesRows.push({ customer_part_number: part, plant_id: plantId, forecast_date: deliveryDate,
-        quantity, matches, searchPart: order.item, usesOrderShipDate: Boolean(shipDate) });
+        quantity, matches, searchPart: order.item, usesOrderShipDate: Boolean(shipDate), isSalesOrder: true });
     }
   }
   const daily = new Map(), skus = new Map(), plants = new Map();
@@ -116,6 +116,7 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
     target.pricedQuantity += priced ? quantity : 0; target.unpricedQuantity += priced ? 0 : quantity;
   };
   const blank = () => ({ revenue: 0, quantity: 0, pricedQuantity: 0, unpricedQuantity: 0 });
+  const withOrderBreakdown = () => ({ ...blank(), orderRevenue: 0, orderQuantity: 0 });
   const rows = db.prepare(`SELECT * FROM toro_demand WHERE (? = '' OR forecast_date >= ?) AND (? = '' OR forecast_date <= ?) AND (? = '' OR plant_id = ?) ORDER BY forecast_date`);
   // Today's bucket includes every earlier delivery date, even when filtered to today.
   const sourceStart = !useShipDates && start && start > calculationDate ? start : '';
@@ -149,11 +150,19 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
     const priced = price !== null;
     const revenue = priced ? row.quantity * price : 0;
     const status = matches.length > 1 ? 'Ambiguous part match' : !item ? 'No matching part' : !priced ? 'Missing / invalid Base Price' : 'Priced';
-    if (!daily.has(forecastDate)) daily.set(forecastDate, { date: forecastDate, ...blank() });
+    if (!daily.has(forecastDate)) daily.set(forecastDate, { date: forecastDate, ...withOrderBreakdown() });
     const skuKey = JSON.stringify([key(sku), item?.item_id ?? null, status]);
     if (!skus.has(skuKey)) skus.set(skuKey, { skuKey, sku, itemName: item?.item_name ?? row.searchPart ?? '', basePrice: priced ? price : null, status, ...blank() });
-    if (!plants.has(row.plant_id)) plants.set(row.plant_id, { plant: row.plant_id, ...blank() });
-    for (const target of [totals, daily.get(forecastDate), skus.get(skuKey), plants.get(row.plant_id)]) accumulate(target, row.quantity, revenue, priced);
+    if (!plants.has(row.plant_id)) plants.set(row.plant_id, { plant: row.plant_id, ...withOrderBreakdown() });
+    const day = daily.get(forecastDate);
+    const plant = plants.get(row.plant_id);
+    for (const target of [totals, day, skus.get(skuKey), plant]) accumulate(target, row.quantity, revenue, priced);
+    if (row.isSalesOrder) {
+      for (const target of [day, plant]) {
+        target.orderRevenue += revenue;
+        target.orderQuantity += row.quantity;
+      }
+    }
   }
   const dates = [...daily.keys()].sort();
   return { bounds, range: { start: start ?? (useShipDates ? dates[0] : bounds.start) ?? null, end: end ?? (useShipDates ? dates.at(-1) : bounds.end) ?? null }, useShipDates, calculationDate,
