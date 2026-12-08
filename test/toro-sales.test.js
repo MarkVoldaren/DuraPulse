@@ -1,11 +1,57 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { openDatabase } from '../server/database.js';
 import { createForecastSchema } from '../server/toro-database.js';
 import { forecastShipment, readToroSales } from '../server/toro-sales.js';
-import { bucketSales, forecastWeekRange, salesForecastRange, salesPeriodCsv } from '../shared/toro-sales.js';
+import { bucketSales, forecastWeekRange, mondaysInMonth, salesForecastRange, salesPeriodCsv } from '../shared/toro-sales.js';
 import { createApp } from '../server/app.js';
 import { plants } from '../server/windom.js';
+
+test('monthly targets count all Mondays, including when only part of a month is visible', () => {
+  assert.equal(mondaysInMonth('2027-01'), 4);
+  assert.equal(mondaysInMonth('2027-03'), 5);
+  assert.equal(mondaysInMonth('2028-02'), 4);
+  assert.equal(mondaysInMonth('2027-13'), 0);
+  assert.equal(mondaysInMonth('2027-1'), 0);
+});
+
+test('monthly revenue targets persist across restarts and can be updated or removed independently', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'toro-targets-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const path = join(folder, 'targets.sqlite');
+  async function withServer(run) {
+    const db = openDatabase(path);
+    const server = createApp(db, { serveStatic: false }).listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      await run(`http://127.0.0.1:${server.address().port}/api/toro-sales/targets`);
+    } finally {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      db.close();
+    }
+  }
+  const put = (url, month, cents) => fetch(`${url}/${month}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cents })
+  });
+  await withServer(async url => {
+    assert.equal((await put(url, '2027-01', 80_000_000)).status, 200);
+    assert.equal((await put(url, '2027-03', 90_000_000)).status, 200);
+    assert.equal((await put(url, '2027-03', 100_000_000)).status, 200);
+    assert.equal((await put(url, '2027-03', 20.5)).status, 400);
+    assert.equal((await put(url, '2027-13', 100)).status, 400);
+  });
+  await withServer(async url => {
+    assert.deepEqual(await (await fetch(url)).json(), [
+      { month: '2027-01', cents: 80_000_000 }, { month: '2027-03', cents: 100_000_000 }
+    ]);
+    assert.equal((await put(url, '2027-01', null)).status, 200);
+    assert.deepEqual(await (await fetch(url)).json(), [{ month: '2027-03', cents: 100_000_000 }]);
+  });
+});
 
 test('executive forecast horizons include partial current weeks and all months in the selected year', () => {
   const today = '2026-12-08';

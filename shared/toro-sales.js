@@ -1,5 +1,14 @@
 import { addDays, isoDate, parseSalesDate } from './sales-dates.js';
 
+export function mondaysInMonth(month) {
+  const first = parseSalesDate(`${month}-01`);
+  if (!first) return 0;
+  const next = new Date(first);
+  next.setUTCMonth(next.getUTCMonth() + 1);
+  const firstMonday = (8 - first.getUTCDay()) % 7;
+  return Math.ceil(((next - first) / 86_400_000 - firstMonday) / 7);
+}
+
 export function salesForecastRange(today, horizon, year = today.slice(0, 4)) {
   if (horizon === 'year') return { start: `${year}-01-01`, end: `${year}-12-31` };
   const date = parseSalesDate(today);

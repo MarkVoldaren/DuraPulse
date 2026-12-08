@@ -3,6 +3,7 @@ import { forecastStatus } from './toro-database.js';
 import { windomPreview } from './windom.js';
 import { plants, plantShippingRules } from './plant-shipping.js';
 import { chicagoDate, isoDate, parseSalesDate } from '../shared/sales-dates.js';
+import { mondaysInMonth } from '../shared/toro-sales.js';
 import { numberValue } from './abc-analysis.js';
 import { salesOrdersStatus } from './sales-orders.js';
 
@@ -173,7 +174,27 @@ export function readToroSales(db, filters = {}, now = new Date(), selection) {
     plants: [...plants.values()].sort((a, b) => b.revenue - a.revenue) };
 }
 
-export function addToroSalesRoutes(app, db) {
+export function addToroSalesRoutes(app, db, writeAccess) {
+  db.exec(`CREATE TABLE IF NOT EXISTS toro_revenue_targets (
+    month TEXT PRIMARY KEY,
+    cents INTEGER NOT NULL CHECK (cents >= 0)
+  ) STRICT`);
+  const targets = db.prepare('SELECT month, cents FROM toro_revenue_targets ORDER BY month');
+  const saveTarget = db.prepare(`INSERT INTO toro_revenue_targets (month, cents) VALUES (?, ?)
+    ON CONFLICT(month) DO UPDATE SET cents = excluded.cents`);
+  const removeTarget = db.prepare('DELETE FROM toro_revenue_targets WHERE month = ?');
+  app.get('/api/toro-sales/targets', (req, res) => res.json(targets.all()));
+  app.put('/api/toro-sales/targets/:month', writeAccess, express.json({ limit: '1kb' }), (req, res) => {
+    const { month } = req.params;
+    const cents = req.body?.cents;
+    if (!mondaysInMonth(month) || (cents !== null && (!Number.isSafeInteger(cents) || cents < 0))) {
+      return res.status(400).json({ error: 'Choose a valid month and enter a nonnegative USD amount with up to two decimal places.' });
+    }
+    if (cents === null) removeTarget.run(month);
+    else saveTarget.run(month, cents);
+    res.json({ month, cents });
+  });
+
   const respond = (res, input, selection) => {
     const filters = Object.fromEntries(['start', 'end', 'plant', 'search', 'useShipDates'].map(k => [k, typeof input?.[k] === 'string' ? input[k].trim() : '']));
     try { res.json(readToroSales(db, filters, undefined, selection)); }
