@@ -23,15 +23,16 @@
 .executive-series-C { --series-color: #efad72; }
 .executive-series-swatch { display: inline-block; width: .65em; height: .65em; border-radius: .12em; margin-right: .4em; background: var(--series-color); }
 .executive-panel-heading + .forecast-segment { margin-bottom: .65rem; }
-.executive-trend-scroll { overflow-x: auto; padding: 1.25rem .15rem .5rem; }
+.executive-panel-heading .forecast-legend { font-size: 1.12rem; }
+.executive-trend-scroll { overflow-x: auto; padding: 1.75rem .15rem .65rem; }
 .executive-trend {
   --trend-height: 12rem;
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: .75rem;
-  min-width: calc(3.5rem + var(--trend-weeks) * 6.5rem);
+  min-width: calc(4.5rem + var(--trend-weeks) * 8.75rem);
   color: var(--muted);
-  font-size: .8rem;
+  font-size: 1.12rem;
 }
 .executive-trend-axis { display: flex; flex-direction: column; justify-content: space-between; height: var(--trend-height); text-align: right; }
 .executive-trend-axis span { line-height: 0; }
@@ -64,7 +65,7 @@
   padding-inline: .2rem;
   background: var(--panel-strong);
   border-radius: .2rem;
-  font-size: .68rem;
+  font-size: .952rem;
   font-weight: 750;
   font-variant-numeric: tabular-nums;
 }
@@ -77,7 +78,7 @@
   background: repeating-linear-gradient(to bottom, var(--line-strong) 0 1px, transparent 1px 25%);
   box-shadow: 0 1px var(--line-strong);
 }
-.executive-week-bars > div { display: flex; align-items: flex-end; width: min(30%, 2rem); }
+.executive-week-bars > div { display: flex; align-items: flex-end; width: min(30%, 2.75rem); }
 .executive-trend-bar {
   position: relative;
   width: 100%;
@@ -89,11 +90,11 @@
 .executive-trend-total {
   position: absolute;
   z-index: 1;
-  bottom: max(100%, 1rem);
+  bottom: max(100%, 1.35rem);
   left: 50%;
   transform: translateX(-50%);
   color: var(--foreground);
-  font-size: .68rem;
+  font-size: .952rem;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -106,7 +107,7 @@
   border-radius: .15rem;
   background: var(--series-color);
   color: #0b1017;
-  font-size: .67rem;
+  font-size: .938rem;
   font-weight: 800;
   line-height: 1.15;
 }
