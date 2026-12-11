@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/database.js';
 import { datasets, readCsv } from '../server/import.js';
+import { insertSnapshot } from '../server/abc-store.js';
 
 function fixture(field, rows) {
   const columns = Object.entries(datasets[field].columns)
@@ -47,8 +48,8 @@ test('skips only the final Overall Total record in an Item Master CSV', () => {
   assert.throws(() => read(`${csv}\r\nOther`), /Malformed CSV/);
 });
 
-async function start(db, t) {
-  const server = createApp(db).listen(0, '127.0.0.1');
+async function start(db, t, options) {
+  const server = createApp(db, options).listen(0, '127.0.0.1');
   t.after(() => {
     server.close();
     db.close();
@@ -57,6 +58,7 @@ async function start(db, t) {
   const base = `http://127.0.0.1:${server.address().port}`;
   return {
     status: async () => (await fetch(`${base}/api/database`)).json(),
+    executiveHealth: async () => (await fetch(`${base}/api/executive-stock-health`)).json(),
     upload(files, options) {
       const body = new FormData();
       for (const [field, csv] of Object.entries(files)) {
@@ -66,6 +68,108 @@ async function start(db, t) {
     },
   };
 }
+
+test('first successful item upload captures ABC health once per Chicago Sunday week', async t => {
+  const db = openDatabase(':memory:');
+  let timestamp = '2026-12-13T05:59:59Z'; // Saturday at 11:59:59 p.m. in Chicago
+  const app = await start(db, t, { abcClock: () => new Date(timestamp) });
+  const uploadWeeks = weeks => weeks.filter(week => week.weekStart >= '2026-12-06');
+  insertSnapshot(db, { id: 's1', label: 'December ABC', costBasis: 'stackCost', createdAt: timestamp }, [
+    { partNumber: '00042', abcClass: 'A', safetyStock: 10 },
+    { partNumber: '00043', abcClass: 'A', safetyStock: 10 },
+  ]);
+  const upload = onHand => app.upload({
+    ...sample('001'),
+    itemMaster: fixture('itemMaster', [
+      { item_id: '001', upc_code: '00042', on_hand: onHand, outsourced: 'Printed' },
+      { item_id: '002', upc_code: '00043', on_hand: '0', outsourced: 'Outsourced' },
+    ]),
+  });
+  assert.equal((await app.upload({})).status, 400);
+  assert.deepEqual(uploadWeeks((await app.executiveHealth()).weeks), [{ weekStart: '2026-12-06', capture: null }]);
+  assert.equal((await upload('10')).status, 200);
+  const [saturday] = uploadWeeks((await app.executiveHealth()).weeks);
+  assert.equal(saturday.weekStart, '2026-12-06');
+  assert.equal(saturday.capture.importedAt, '2026-12-13T05:59:59.000Z');
+  assert.equal(saturday.capture.baseline.id, 's1');
+  assert.deepEqual(saturday.capture.byClass.A, { atSafety: 1, below: 0, unavailable: 0 });
+  const { byClass, ...source } = saturday.capture;
+  db.prepare('UPDATE abc_weekly_stock_health SET data=? WHERE week_start=?')
+    .run(JSON.stringify({ ...source, scopes: { standard: byClass, all: { A: { below: 999 } } } }), saturday.weekStart);
+
+  timestamp = '2026-12-13T06:00:00Z'; // Sunday at midnight in Chicago
+  assert.equal((await upload('9')).status, 200);
+  const [, sunday] = uploadWeeks((await app.executiveHealth()).weeks);
+  assert.equal(sunday.weekStart, '2026-12-13');
+  assert.equal(sunday.capture.byClass.A.below, 1);
+  timestamp = '2026-12-14T12:00:00Z';
+  assert.equal((await upload('100')).status, 200);
+  const result = await app.executiveHealth();
+  assert.equal(result.rows[0].onHand, 100);
+  assert.equal(result.rows.length, 1);
+  assert.deepEqual(uploadWeeks(result.weeks), [saturday, sunday]);
+
+  timestamp = '2026-12-27T12:00:00Z';
+  assert.equal((await upload('11')).status, 200);
+  const [, , gap, next] = uploadWeeks((await app.executiveHealth()).weeks);
+  assert.deepEqual(gap, { weekStart: '2026-12-20', capture: null });
+  assert.equal(next.weekStart, '2026-12-27');
+  assert.equal(next.capture.byClass.A.atSafety, 1);
+});
+
+test('backfills the four screenshot counts in Sunday weeks without replacing saved history', async t => {
+  const db = openDatabase(':memory:');
+  const options = { abcClock: () => new Date('2026-12-11T12:00:00Z') };
+  const app = await start(db, t, options);
+  const historical = (await app.executiveHealth()).weeks.filter(week => week.capture);
+  assert.deepEqual(historical.map(({ weekStart, capture }) => [
+    weekStart, capture.observedOn, ...Object.values(capture.byClass).map(group => group.below),
+  ]), [
+    ['2026-10-18', '2026-10-18', 30, 42, 28],
+    ['2026-10-25', '2026-10-25', 36, 48, 30],
+    ['2026-11-01', '2026-11-01', 35, 38, 27],
+    ['2026-11-08', '2026-11-09', 40, 42, 31],
+  ]);
+  assert.deepEqual(historical[0].capture.byClass.A, { below: 30 });
+  const saved = JSON.stringify({ importedAt: '2026-10-18T14:00:00Z', byClass: { A: { atSafety: 40, below: 31 } } });
+  db.prepare("UPDATE abc_weekly_stock_health SET data=? WHERE week_start='2026-10-18'").run(saved);
+  createApp(db, options);
+  assert.equal(db.prepare('SELECT count(*) AS count FROM abc_weekly_stock_health').get().count, 4);
+  assert.equal(db.prepare("SELECT data FROM abc_weekly_stock_health WHERE week_start='2026-10-18'").get().data, saved);
+});
+
+test('seeds December 6 from the loaded inventory and captures December 13 on its first upload', async t => {
+  const db = openDatabase(':memory:');
+  let timestamp = '2026-12-11T12:00:00Z';
+  const options = { abcClock: () => new Date(timestamp) };
+  const app = await start(db, t, options);
+  insertSnapshot(db, { id: 'current', label: 'Current ABC', costBasis: 'stackCost', createdAt: timestamp }, [
+    { partNumber: '00042', abcClass: 'A', safetyStock: 10 },
+  ]);
+  const importedAt = '2026-12-10T14:30:00Z';
+  db.prepare('INSERT INTO import_summary VALUES(1,?)').run(JSON.stringify({ importedAt }));
+  db.exec("INSERT INTO items(item_id,upc_code,on_hand) VALUES('001','00042','5')");
+  createApp(db, options); // Startup with both data sources already loaded.
+  const seeded = (await app.executiveHealth()).weeks.at(-1);
+  assert.equal(seeded.weekStart, '2026-12-06');
+  assert.equal(seeded.capture.importedAt, importedAt);
+  assert.equal(seeded.capture.fromLoadedSnapshot, true);
+  assert.equal(seeded.capture.byClass.A.below, 1);
+
+  const upload = onHand => app.upload({
+    ...sample('001'),
+    itemMaster: fixture('itemMaster', [{ item_id: '001', upc_code: '00042', on_hand: onHand }]),
+  });
+  assert.equal((await upload('11')).status, 200);
+  createApp(db, options);
+  assert.deepEqual((await app.executiveHealth()).weeks.at(-1), seeded);
+  timestamp = '2026-12-13T06:00:00Z';
+  assert.equal((await upload('12')).status, 200);
+  const next = (await app.executiveHealth()).weeks.at(-1);
+  assert.equal(next.weekStart, '2026-12-13');
+  assert.equal(next.capture.byClass.A.atSafety, 1);
+  assert.equal(next.capture.fromLoadedSnapshot, undefined);
+});
 
 test('replaces all tables and keeps the previous snapshot on rejected or failed imports', async t => {
   const db = openDatabase(':memory:');

@@ -14,12 +14,18 @@ export function monthsAfter(today,count) {const d=parseSalesDate(today),last=new
 export function selectionSignature(db,itemId) {
   return digest({item:db.prepare('SELECT * FROM items WHERE item_id=?').get(itemId),boms:db.prepare('SELECT * FROM bom_connectors WHERE item_id=? ORDER BY bom_id').all(itemId),components:db.prepare('SELECT c.* FROM bom_components c WHERE c.bom_id IN(SELECT bom_id FROM bom_connectors WHERE item_id=?) ORDER BY row_id').all(itemId)});
 }
-export function resolveAbcPart(db,partNumber,index) {
+export function resolveAbcItem(db,partNumber,index) {
   const matches=index?.get(abcKey(partNumber)) ?? db.prepare('SELECT * FROM items WHERE upper(trim(upc_code))=? ORDER BY item_id').all(abcKey(partNumber));
   const saved=db.prepare('SELECT * FROM abc_selections WHERE part_key=?').get(abcKey(partNumber));
   if(saved && (!matches.some(i=>i.item_id===saved.item_id)||saved.source_signature!==selectionSignature(db,saved.item_id))) return {error:'Saved item/BOM selection is stale. Review it.',choices:matches};
   const item=saved?matches.find(i=>i.item_id===saved.item_id):matches.length===1?matches[0]:null;
   if(!item)return {error:matches.length?'Choose an item; this UPC is ambiguous.':'No current item matches this UPC.',choices:matches};
+  return {item, saved, choices:matches};
+}
+export function resolveAbcPart(db,partNumber,index) {
+  const match=resolveAbcItem(db,partNumber,index);
+  if(match.error)return match;
+  const {item,saved,choices:matches}=match;
   try {
     const choice=partChoices(db,item.item_id);
     if(!choice.boms.length)return {error:'No BOM connector is available.',choices:matches,item};

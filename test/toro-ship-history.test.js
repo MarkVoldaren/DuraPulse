@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import ExcelJS from 'exceljs';
 import { createApp } from '../server/app.js';
 import { openDatabase } from '../server/database.js';
 import { historyHeaders, recentHeaders, parseHistoryFile, importHistory, initializeHistory, historyStatus, historyRows, exportHistory, historyDate } from '../server/toro-ship-history.js';
@@ -108,4 +109,32 @@ test('HTTP imports enforce limits, local access and independent storage', async 
   const download = await fetch(`${base}/export`); assert.match(download.headers.get('content-disposition'), /toro-ship-history.csv/);
   assert.equal(parseHistoryFile(file(await download.text())).rows.length, 3);
   assert.equal(db.prepare('SELECT item_id FROM items').get().item_id, 'keep');
+});
+
+test('parts export deduplicates within each plant and includes descriptions for the inclusive date range', async t => {
+  const db = openDatabase(':memory:'), server = createApp(db, { serveStatic: false }).listen(0, '127.0.0.1');
+  t.after(() => { server.close(); db.close(); });
+  await once(server, 'listening');
+  db.exec("INSERT INTO items(item_id, upc_code, description) VALUES ('one', '0001', 'Toro label')");
+  importHistory(db, parseHistoryFile(file(baseline([
+    '0001,11/01/2026,JPlant1,10,1,1',
+    '0001,11/02/2026,JPlant1,10,1,1',
+    '0001,11/02/2026,Tomah,10,1,1',
+    'unmatched,11/02/2026,Tomah,10,1,1',
+    'outside,11/03/2026,Windom,10,1,1',
+  ]))), 'history.csv');
+
+  const url = `http://127.0.0.1:${server.address().port}/api/toro-ship-history/parts-by-plant`;
+  const response = await fetch(`${url}?start=2026-11-01&end=2026-11-02&plant=Windom&search=outside`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-disposition'), /toro-parts-by-plant-2026-11-01-to-2026-11-02\.xlsx/);
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await response.arrayBuffer());
+  assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), ['Juarez Plant 1', 'Tomah']);
+  assert.deepEqual(workbook.worksheets.map(sheet => sheet.getSheetValues().slice(1).map(row => row.slice(1))), [
+    [['Part number', 'Description'], ['0001', 'Toro label']],
+    [['Part number', 'Description'], ['0001', 'Toro label'], ['unmatched', '']],
+  ]);
+  assert.equal((await fetch(`${url}?start=2026-11-03&end=2026-11-01`)).status, 400);
+  assert.equal((await fetch(`${url}?start=2026-11-01`)).status, 400);
 });

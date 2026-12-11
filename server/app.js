@@ -12,6 +12,7 @@ import { addPlantShippingRoutes } from './plant-shipping.js';
 import { addQueueRoutes } from './queue-api.js';
 import { addHistoryRoutes } from './toro-ship-history.js';
 import { addAbcRoutes } from './abc-api.js';
+import { captureWeeklyStockHealth } from './executive-stock-health.js';
 import { addSiteAccess } from './site-access.js';
 
 const maxFileSize = 25 * 1024 * 1024;
@@ -73,7 +74,10 @@ export function createApp(db, { serveStatic = true, salesClock, queueClock, abcC
       next();
     });
   }, (req, res) => {
-    res.json(replaceDatabase(db, validateImport(req.files)));
+    res.json(replaceDatabase(db, validateImport(req.files), {
+      clock: abcClock,
+      onReplace: captureWeeklyStockHealth,
+    }));
   });
 
   addForecastRoutes(app, db, isLocalRequest);

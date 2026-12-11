@@ -8,12 +8,16 @@ import { verifyAbcPassword,requireVerified,snapshotCandidate,createAbcSnapshot,a
 import { parsePlanning,replacePlanning,planningStatus } from './abc-planning.js';
 import { transaction,id,now } from './queue-database.js';
 import { partChoices } from './queue-parts.js';
+import { backfillStockHealthScreenshots, executiveStockHealth, recentWeeklyStockHealth, seedDecemberStockHealth } from './executive-stock-health.js';
 
 const handler=fn=>async(req,res,next)=>{try{await fn(req,res);}catch(e){if(e.status)res.status(e.status).json({error:e.message});else next(e);}};
 const upload=(field,limit=25)=>{const middleware=multer({storage:multer.memoryStorage(),limits:{files:1,fields:0,fileSize:limit*1024*1024}}).single(field);return(req,res,next)=>middleware(req,res,e=>{if(e)return res.status(e.code==='LIMIT_FILE_SIZE'?413:400).json({error:e.code==='LIMIT_FILE_SIZE'?`Maximum file size is ${limit} MiB.`:`Upload one ${field} file.`});if(!req.file)return res.status(400).json({error:`Select a ${field} file.`});next();});};
 function publicAnalysis(a){const {attributes,live,...data}=a;return data;}
 export function addAbcRoutes(app,db,writeAccess,clock=()=>new Date()) {
-  createAbcSchema(db);const previews=new Map();const today=()=>chicagoDate(clock());
+  createAbcSchema(db);
+  backfillStockHealthScreenshots(db);
+  seedDecemberStockHealth(db, clock());
+  const previews=new Map();const today=()=>chicagoDate(clock());
   const get=(path,fn)=>app.get(path,handler(fn));
   const post=(path,...fn)=>app.post(path,writeAccess,express.json({limit:'1mb'}),...fn.map(f=>handler(f)));
   // Migration rechecks the target for conflicts inside the import transaction.
@@ -21,6 +25,12 @@ export function addAbcRoutes(app,db,writeAccess,clock=()=>new Date()) {
   function token(kind,data,extra={}) {if(previews.size>30)previews.delete(previews.keys().next().value);const key=randomUUID(),date=today();previews.set(key,{kind,data,extra,date,fingerprint:kind==='migration'?null:abcFingerprint(db,date,extra),expires:Date.now()+30*60000});return key;}
   function consume(key,kind){const p=previews.get(key);if(!p||p.kind!==kind||p.expires<Date.now()||p.date!==today()||(p.fingerprint!==null&&p.fingerprint!==abcFingerprint(db,today(),p.extra)))abcFail('Preview expired or source data changed. Preview again.',409);return p;}
   function dataFor(req){const analysis=abcAnalysis(db,today());return {analysis,locked:lockedAnalysis(db,analysis,req.query.snapshotId)};}
+  get('/api/executive-stock-health',(_req,res)=>{
+    res.set('Cache-Control','no-store').json({
+      ...executiveStockHealth(db),
+      weeks: recentWeeklyStockHealth(db, clock()),
+    });
+  });
   get('/api/toro-production-planning',(req,res)=>res.json(planningStatus(db)));
   app.post('/api/toro-production-planning/import',writeAccess,upload('planning'),handler((req,res)=>res.json(replacePlanning(db,parsePlanning(req.file),req.file.originalname))));
   get('/api/toro-production-planning/rows',(req,res)=>res.json({rows:db.prepare('SELECT data FROM abc_planning ORDER BY row_id').all().map(r=>JSON.parse(r.data))}));

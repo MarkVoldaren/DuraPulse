@@ -1,4 +1,5 @@
 import { parse } from 'csv-parse/sync';
+import ExcelJS from 'exceljs';
 import multer from 'multer';
 import { ImportError } from './import.js';
 
@@ -116,13 +117,17 @@ export function importHistory(db, batch, filename, recent = false) {
     db.exec('COMMIT'); return historyStatus(db);
   } catch (e) { if (db.isTransaction) db.exec('ROLLBACK'); throw e; }
 }
-export function historyRows(db, query) {
+function historyDateFilter(query) {
   const clauses = [], args = [];
   for (const [name, op] of [['start', '>='], ['end', '<=']]) if (query[name]) {
     if (typeof query[name] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(query[name]) || !historyDate(query[name])) throw new ImportError(`Invalid ${name} date.`);
     clauses.push(`ship_date ${op} ?`); args.push(query[name]);
   }
   if (query.start && query.end && query.start > query.end) throw new ImportError('Start date must not follow end date.');
+  return { clauses, args };
+}
+export function historyRows(db, query) {
+  const { clauses, args } = historyDateFilter(query);
   for (const name of ['search', 'plant']) if (query[name] !== undefined && typeof query[name] !== 'string') throw new ImportError(`Invalid ${name} filter.`);
   if (query.search?.trim()) { clauses.push('instr(lower(part_number), lower(?)) > 0'); args.push(query.search.trim()); }
   if (query.plant) { clauses.push('plant_name = ?'); args.push(query.plant); }
@@ -143,12 +148,55 @@ export function exportHistory(db) {
   }
   return '\uFEFF' + lines.join('\r\n') + '\r\n';
 }
+async function exportPartsByPlant(db, query) {
+  if (!query.start || !query.end) throw new ImportError('Choose both dates for the parts export.');
+  const { args } = historyDateFilter(query);
+  const parts = db.prepare(`SELECT DISTINCT plant_name, part_number FROM toro_ship_history
+    WHERE ship_date BETWEEN ? AND ? ORDER BY plant_name, part_number`).all(...args);
+  if (!parts.length) throw new ImportError('No shipments match the selected date range.');
+
+  const normalize = value => value?.trim().toUpperCase();
+  const byUpc = new Map(), byName = new Map();
+  for (const item of db.prepare('SELECT upc_code, item_name, description FROM items').iterate()) {
+    for (const [index, value] of [[byUpc, item.upc_code], [byName, item.item_name]]) {
+      const key = normalize(value);
+      if (key) {
+        const description = item.description?.trim() || '';
+        index.set(key, index.has(key) && index.get(key) !== description ? '' : description);
+      }
+    }
+  }
+
+  const workbook = new ExcelJS.Workbook(), sheets = new Map(), usedNames = new Set(['history']);
+  for (const { plant_name: plant, part_number: part } of parts) {
+    if (!sheets.has(plant)) {
+      const base = plant.replace(/[\\/*?:\[\]\x00-\x1f]/g, '_').replace(/^'+|'+$/g, '') || 'Plant';
+      let name = base.slice(0, 31).replace(/'+$/, ''), count = 2;
+      while (usedNames.has(name.toLowerCase())) {
+        const suffix = ` (${count++})`;
+        name = base.slice(0, 31 - suffix.length) + suffix;
+      }
+      usedNames.add(name.toLowerCase());
+      const sheet = workbook.addWorksheet(name, { views: [{ state: 'frozen', ySplit: 1 }] });
+      sheet.columns = [{ header: 'Part number', width: 24 }, { header: 'Description', width: 65 }];
+      sheet.getRow(1).font = { bold: true };
+      sheets.set(plant, sheet);
+    }
+    const key = normalize(part);
+    sheets.get(plant).addRow([part, byUpc.get(key) ?? byName.get(key) ?? '']);
+  }
+  return Buffer.from(await workbook.xlsx.writeBuffer());
+}
 export function addHistoryRoutes(app, db, uploadAccess) {
   initializeHistory(db);
   const base = '/api/toro-ship-history';
   app.get(base, (req, res) => res.json(historyStatus(db)));
   app.get(`${base}/rows`, (req, res) => res.json(historyRows(db, req.query)));
   app.get(`${base}/export`, (req, res) => res.type('text/csv').attachment('toro-ship-history.csv').send(exportHistory(db)));
+  app.get(`${base}/parts-by-plant`, async (req, res) => {
+    const workbook = await exportPartsByPlant(db, req.query);
+    res.attachment(`toro-parts-by-plant-${req.query.start}-to-${req.query.end}.xlsx`).send(workbook);
+  });
   for (const recent of [false, true]) {
     const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024, files: 1, fields: 0 } }).single(recent ? 'recentShipments' : 'shipHistory');
     app.post(`${base}/${recent ? 'recent/' : ''}import`, uploadAccess, (req, res, next) => {

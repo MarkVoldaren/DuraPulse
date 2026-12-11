@@ -7,7 +7,8 @@ import { createApp } from '../server/app.js';
 import { applyAbcCostBasis } from '../shared/abc.js';
 import { replaceDictionary } from '../server/dictionaries.js';
 import { abcAnalysis,lockedAnalysis,monthsAfter,saveAbcSelection,numberValue } from '../server/abc-analysis.js';
-import { packageChecksum,importMigration,migrationPreview,setPartState,digest } from '../server/abc-store.js';
+import { packageChecksum,importMigration,migrationPreview,setPartState,digest,insertSnapshot } from '../server/abc-store.js';
+import { stockHealth } from '../shared/executive-stock-health.js';
 import { createAbcSnapshot,snapshotCandidate,abcQueuePreview,applyAbcQueue,captureAbcKpis,abcExport,verifyAbcPassword } from '../server/abc-operations.js';
 import { parsePlanning,replacePlanning,planningHeaders } from '../server/abc-planning.js';
 import { activeSession,queueState } from '../server/queue-database.js';
@@ -16,6 +17,58 @@ import { lockedAbcForecastDates } from '../server/queue-schedule.js';
 import { parse } from 'csv-parse/sync';
 
 const date='2026-11-22';
+test('executive stock health uses the active locked targets and current physical inventory', async t => {
+  const db = setup();
+  const server = createApp(db, { serveStatic: false }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); db.close(); });
+  const read = async () => {
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/executive-stock-health`);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const part = (partNumber, abcClass, safetyStock) => ({ partNumber, abcClass, safetyStock, onHand: 999, isOutsourced: false });
+  const baseline = id => ({ id, label: id, createdAt: date, costBasis: 'stackCost' });
+  const { weeks, ...empty } = await read();
+  assert.deepEqual(empty, { baseline: null, itemImportedAt: null, rows: [] });
+  insertSnapshot(db, baseline('first'), [
+    part('0001', 'A', 10), part('0002', 'A', 0.25), part('0003', 'C0', 100),
+    part('missing', 'B', 5), part('held', 'A', 20), part('duplicate', 'C', 12),
+    part('blank', 'C', 1), part('no-pipeline', 'B', 4),
+  ]);
+  insertSnapshot(db, baseline('second'), [part('0001', 'A', 10.125)]);
+  const activate = db.prepare("INSERT OR REPLACE INTO abc_settings VALUES('activeSnapshot',?)");
+  activate.run('first');
+  assert.equal((await read()).itemImportedAt, null);
+  const importedAt = '2026-11-23T14:00:00Z';
+  db.prepare('INSERT INTO import_summary VALUES(1,?)').run(JSON.stringify({ importedAt }));
+  setPartState(db, 'holds', 'held', true, 'test hold');
+  const item = db.prepare('INSERT INTO items(item_id,upc_code,on_hand,on_order) VALUES(?,?,?,?)');
+  item.run('d1', 'duplicate', '0', '0');
+  item.run('d2', 'duplicate', '0', '0');
+  item.run('b', 'blank', ' ', '0');
+  item.run('n', 'no-pipeline', '0', '');
+  const response = await read();
+  assert.equal(response.itemImportedAt, importedAt);
+  assert.equal(response.baseline.id, 'first');
+  const health = stockHealth(response.rows);
+  assert.deepEqual(health.byClass, {
+    A: { atSafety: 1, below: 0, unavailable: 0 },
+    B: { atSafety: 0, below: 1, unavailable: 1 },
+    C: { atSafety: 0, below: 0, unavailable: 2 },
+  });
+  assert.deepEqual(health.exceptions.map(row => [row.partNumber, row.shortfall, row.onOrder]), [
+    ['no-pipeline', 4, null],
+  ]);
+  assert.equal(health.withoutOnOrder, 0);
+  assert(!response.rows.some(row => row.partNumber === '0002'));
+  activate.run('second');
+  const changed = stockHealth((await read()).rows);
+  assert.equal(changed.withoutOnOrder, 1);
+  assert.equal(changed.exceptions[0].shortfall, 0.125);
+  db.exec("UPDATE items SET on_hand='11' WHERE item_id='1'");
+  assert.equal(stockHealth((await read()).rows).atSafety, 1);
+});
 function setup(){const db=openDatabase(':memory:');createApp(db,{serveStatic:false,abcClock:()=>new Date('2026-11-22T18:00:00Z')});
   replaceDictionary(db,'material',[['Film','Material','V800'],['Lam','Laminate','V800'],['Missing','Overlay','Unknown']]);
   db.prepare('UPDATE material_cost_rates SET price_per_sq_ft=2 WHERE normalized_key=?').run('v800');

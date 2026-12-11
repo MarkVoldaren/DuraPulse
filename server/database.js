@@ -56,7 +56,7 @@ export function getSummary(db) {
   };
 }
 
-export function replaceDatabase(db, batch) {
+export function replaceDatabase(db, batch, { clock = () => new Date(), onReplace } = {}) {
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const [field, { table, columns }] of schemas) {
@@ -79,11 +79,12 @@ export function replaceDatabase(db, batch) {
           (SELECT 1 FROM bom_connectors c WHERE c.bom_id = p.bom_id)) AS componentsWithoutConnector
     `).get();
     const summary = {
-      importedAt: new Date().toISOString(),
+      importedAt: clock().toISOString(),
       counts: Object.fromEntries(schemas.map(([field]) => [field, batch[field].length])),
       warnings: { ...warnings },
     };
     db.prepare('INSERT OR REPLACE INTO import_summary (id, summary) VALUES (1, ?)').run(JSON.stringify(summary));
+    onReplace?.(db, summary.importedAt);
     db.exec('COMMIT');
     return summary;
   } catch (error) {

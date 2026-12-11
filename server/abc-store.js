@@ -16,6 +16,7 @@ export function createAbcSchema(db) {
     CREATE TABLE IF NOT EXISTS abc_state (kind TEXT NOT NULL, part_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(kind,part_key)) STRICT;
     CREATE TABLE IF NOT EXISTS abc_notes (id TEXT PRIMARY KEY, snapshot_id TEXT NOT NULL, part_key TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(snapshot_id,part_key)) STRICT;
     CREATE TABLE IF NOT EXISTS abc_kpis (id TEXT PRIMARY KEY, date_key TEXT NOT NULL, scope TEXT NOT NULL, basis TEXT NOT NULL, data TEXT NOT NULL, UNIQUE(date_key,scope,basis)) STRICT;
+    CREATE TABLE IF NOT EXISTS abc_weekly_stock_health (week_start TEXT PRIMARY KEY, data TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS abc_settings (key TEXT PRIMARY KEY,value TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS abc_selections (part_key TEXT PRIMARY KEY, item_id TEXT NOT NULL, bom_id TEXT, revision_id TEXT, source_signature TEXT NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS abc_migration_records (source TEXT NOT NULL, kind TEXT NOT NULL, source_id TEXT NOT NULL, checksum TEXT NOT NULL, PRIMARY KEY(source,kind,source_id)) STRICT;
