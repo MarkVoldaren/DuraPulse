@@ -68,7 +68,7 @@ function ClassHealth({ weeks }) {
       <button type="button" aria-pressed={!countView} onClick={() => setMetric('rate')}>% at or above safety stock</button>
     </div>
     <p className="help">Saved on the first item upload each week, starting Sunday in Central time.
-      {!countView && ' Screenshot captures have counts only.'}</p>
+      {!countView && ' Screenshot percentages use the December 6 scored class totals.'}</p>
     {!weeks.length ? <p>No captures in the last 13 weeks.</p> : <>
       <div className="executive-trend-scroll" tabIndex={0} role="region" aria-label="Weekly chart">
         <div className="executive-trend" style={{ '--trend-weeks': weeks.length }} aria-hidden="true">

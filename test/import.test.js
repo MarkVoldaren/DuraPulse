@@ -130,12 +130,21 @@ test('backfills the four screenshot counts in Sunday weeks without replacing sav
     ['2026-11-01', '2026-11-01', 35, 38, 27],
     ['2026-11-08', '2026-11-09', 40, 42, 31],
   ]);
-  assert.deepEqual(historical[0].capture.byClass.A, { below: 30 });
+  const scoredTotals = { A: 168, B: 318, C: 813 };
+  for (const week of historical) {
+    for (const [key, group] of Object.entries(week.capture.byClass)) {
+      assert.equal(group.below + group.atSafety, scoredTotals[key]);
+    }
+  }
+  const countsOnly = JSON.stringify({ observedOn: '2026-10-25', byClass: { A: { below: 36 }, B: { below: 48 }, C: { below: 30 } } });
+  db.prepare("UPDATE abc_weekly_stock_health SET data=? WHERE week_start='2026-10-25'").run(countsOnly);
   const saved = JSON.stringify({ importedAt: '2026-10-18T14:00:00Z', byClass: { A: { atSafety: 40, below: 31 } } });
   db.prepare("UPDATE abc_weekly_stock_health SET data=? WHERE week_start='2026-10-18'").run(saved);
   createApp(db, options);
   assert.equal(db.prepare('SELECT count(*) AS count FROM abc_weekly_stock_health').get().count, 4);
   assert.equal(db.prepare("SELECT data FROM abc_weekly_stock_health WHERE week_start='2026-10-18'").get().data, saved);
+  assert.deepEqual((await app.executiveHealth()).weeks.find(week => week.weekStart === '2026-10-25').capture.byClass,
+    historical[1].capture.byClass);
 });
 
 test('seeds December 6 from the loaded inventory and captures December 13 on its first upload', async t => {

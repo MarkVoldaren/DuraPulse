@@ -11,7 +11,14 @@ function weekStart(now) {
 }
 
 export function backfillStockHealthScreenshots(db) {
-  const save = db.prepare('INSERT INTO abc_weekly_stock_health VALUES (?,?) ON CONFLICT(week_start) DO NOTHING');
+  const save = db.prepare(`
+    INSERT INTO abc_weekly_stock_health VALUES (?,?)
+    ON CONFLICT(week_start) DO UPDATE SET data=excluded.data
+    WHERE json_extract(abc_weekly_stock_health.data, '$.observedOn') = json_extract(excluded.data, '$.observedOn')
+      AND json_type(abc_weekly_stock_health.data, '$.byClass.A.atSafety') IS NULL
+  `);
+  // The December 6 capture verified these scored totals for the same non-outsourced Locked ABC classes.
+  const scoredTotals = [168, 318, 813];
   const captures = [
     ['2026-10-18', '2026-10-18', 30, 42, 28],
     ['2026-10-25', '2026-10-25', 36, 48, 30],
@@ -19,7 +26,9 @@ export function backfillStockHealthScreenshots(db) {
     ['2026-11-08', '2026-11-09', 40, 42, 31],
   ];
   for (const [sunday, observedOn, ...counts] of captures) {
-    const byClass = Object.fromEntries(classes.map((key, index) => [key, { below: counts[index] }]));
+    const byClass = Object.fromEntries(classes.map((key, index) => [
+      key, { below: counts[index], atSafety: scoredTotals[index] - counts[index] },
+    ]));
     save.run(sunday, JSON.stringify({ observedOn, byClass }));
   }
 }
