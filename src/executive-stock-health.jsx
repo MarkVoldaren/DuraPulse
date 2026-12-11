@@ -130,7 +130,7 @@ function Exceptions({ rows, selected, setSelected }) {
     <p className="help" role="status">{counts.format(visible.length)} below safety stock{selected ? ` in Class ${selected}` : ''}</p>
     {visible.length > 0 && <div className="executive-table" tabIndex={0} role="region" aria-labelledby="executive-exceptions-heading">
       <table>
-        <thead><tr>{['Part number', 'Description', 'Class', 'On Hand', 'Safety stock', 'Shortfall', 'On Order'].map(label =>
+        <thead><tr>{['Part number', 'Description', 'Class', 'On Hand', 'Safety stock', 'Shortfall', 'WIP'].map(label =>
           <th scope="col" key={label}>{label}</th>)}</tr></thead>
         <tbody>{visible.map(row => <tr key={row.partNumber}>
           <th scope="row">{row.partNumber}</th><td>{row.description || '—'}</td><td>{row.abcClass}</td>
@@ -158,14 +158,14 @@ export function ExecutiveStockHealth({ api }) {
 
   const ready = result?.baseline && result.itemImportedAt;
   const rows = ready ? result.rows : [];
-  const { exceptions, withoutOnOrder, atSafety } = stockHealth(rows);
+  const { exceptions, belowSafetyWithoutWip, belowReorderWithoutWip, atSafety } = stockHealth(rows);
   const scored = atSafety + exceptions.length;
   const scorecard = [
     ['At or above safety stock', scored ? percent.format(atSafety / scored) : '—',
       scored ? `${counts.format(atSafety)} of ${counts.format(scored)} scored parts` : 'No parts with a stock reading and target'],
     ['Below safety stock', counts.format(exceptions.length), 'Physical On Hand below target'],
-    ['Below safety with no On Order', counts.format(withoutOnOrder), 'On Order is zero or less'],
-    ['Inventory unavailable', counts.format(rows.length - scored), 'Missing item match, On Hand, or target'],
+    ['Below safety stock without WIP', counts.format(belowSafetyWithoutWip), 'WIP is zero or less'],
+    ['Items below reorder without WIP', counts.format(belowReorderWithoutWip), 'Physical On Hand below locked reorder point and WIP is zero or less'],
   ];
 
   return <div className="executive-dashboard">

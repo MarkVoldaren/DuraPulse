@@ -27,16 +27,17 @@ test('executive stock health uses the active locked targets and current physical
     assert.equal(response.status, 200);
     return response.json();
   };
-  const part = (partNumber, abcClass, safetyStock) => ({ partNumber, abcClass, safetyStock, onHand: 999, isOutsourced: false });
+  const part = (partNumber, abcClass, safetyStock, reorderPoint = safetyStock + 1) =>
+    ({ partNumber, abcClass, safetyStock, reorderPoint, onHand: 999, isOutsourced: false });
   const baseline = id => ({ id, label: id, createdAt: date, costBasis: 'stackCost' });
   const { weeks, ...empty } = await read();
   assert.deepEqual(empty, { baseline: null, itemImportedAt: null, rows: [] });
   insertSnapshot(db, baseline('first'), [
     part('0001', 'A', 10), part('0002', 'A', 0.25), part('0003', 'C0', 100),
     part('missing', 'B', 5), part('held', 'A', 20), part('duplicate', 'C', 12),
-    part('blank', 'C', 1), part('no-pipeline', 'B', 4),
+    part('blank', 'C', 1), part('no-pipeline', 'B', 4), part('invalid-wip', 'B', 0),
   ]);
-  insertSnapshot(db, baseline('second'), [part('0001', 'A', 10.125)]);
+  insertSnapshot(db, baseline('second'), [part('0001', 'A', 10.125, 10)]);
   const activate = db.prepare("INSERT OR REPLACE INTO abc_settings VALUES('activeSnapshot',?)");
   activate.run('first');
   assert.equal((await read()).itemImportedAt, null);
@@ -48,23 +49,27 @@ test('executive stock health uses the active locked targets and current physical
   item.run('d2', 'duplicate', '0', '0');
   item.run('b', 'blank', ' ', '0');
   item.run('n', 'no-pipeline', '0', '');
+  item.run('i', 'invalid-wip', '0', 'invalid');
   const response = await read();
   assert.equal(response.itemImportedAt, importedAt);
   assert.equal(response.baseline.id, 'first');
   const health = stockHealth(response.rows);
   assert.deepEqual(health.byClass, {
     A: { atSafety: 1, below: 0, unavailable: 0 },
-    B: { atSafety: 0, below: 1, unavailable: 1 },
+    B: { atSafety: 1, below: 1, unavailable: 1 },
     C: { atSafety: 0, below: 0, unavailable: 2 },
   });
   assert.deepEqual(health.exceptions.map(row => [row.partNumber, row.shortfall, row.onOrder]), [
-    ['no-pipeline', 4, null],
+    ['no-pipeline', 4, 0],
   ]);
-  assert.equal(health.withoutOnOrder, 0);
+  assert.equal(health.belowSafetyWithoutWip, 1);
+  assert.equal(health.belowReorderWithoutWip, 2);
+  assert.equal(response.rows.find(row => row.partNumber === 'invalid-wip').onOrder, null);
   assert(!response.rows.some(row => row.partNumber === '0002'));
   activate.run('second');
   const changed = stockHealth((await read()).rows);
-  assert.equal(changed.withoutOnOrder, 1);
+  assert.equal(changed.belowSafetyWithoutWip, 1);
+  assert.equal(changed.belowReorderWithoutWip, 0);
   assert.equal(changed.exceptions[0].shortfall, 0.125);
   db.exec("UPDATE items SET on_hand='11' WHERE item_id='1'");
   assert.equal(stockHealth((await read()).rows).atSafety, 1);

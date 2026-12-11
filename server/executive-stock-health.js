@@ -92,7 +92,7 @@ export function executiveStockHealth(db) {
 
   const lockedRows = db.prepare('SELECT part_key, data FROM abc_snapshot_rows WHERE snapshot_id=? ORDER BY row_index');
   for (const locked of lockedRows.iterate(baseline.id)) {
-    const { partNumber, abcClass, safetyStock, description, isOutsourced } = JSON.parse(locked.data);
+    const { partNumber, abcClass, safetyStock, reorderPoint, description, isOutsourced } = JSON.parse(locked.data);
     if (!classes.includes(abcClass) || holds.has(locked.part_key)) continue;
     const { item } = resolveAbcItem(db, partNumber, itemsByUpc);
     const outsourced = item ? outsourcedItem(item) : isOutsourced;
@@ -102,8 +102,9 @@ export function executiveStockHealth(db) {
       abcClass,
       description: item?.description || description || null,
       safetyStock: numberValue(safetyStock),
+      reorderPoint: numberValue(reorderPoint),
       onHand: numberValue(item?.on_hand),
-      onOrder: numberValue(item?.on_order),
+      onOrder: item && !String(item.on_order ?? '').trim() ? 0 : numberValue(item?.on_order),
     });
   }
   return { baseline, itemImportedAt, rows };
